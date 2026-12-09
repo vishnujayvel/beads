@@ -907,6 +907,15 @@ type StateHasher interface {
 	GetStateHash(ctx context.Context) (string, error)
 }
 
+// ChangeCursorReader returns an opaque cursor over the named tables (see
+// versioncontrolops.ChangeCursor). Unlike StateHasher it ignores every table
+// it is not given, so dolt-ignored churn (lease heartbeats, wisps, the events
+// journal) does not move it. `bd watch` compares two cursors to decide whether
+// to wake. Callers type-assert.
+type ChangeCursorReader interface {
+	GetChangeCursor(ctx context.Context, tables []string) (string, error)
+}
+
 // HeadHasher reads the hash of the HEAD commit and of the root value it
 // records: DOLT_HASHOF('HEAD') and DOLT_HASHOF_DB('HEAD'). They are the two
 // chunks of a push that a remote can report missing while it is still

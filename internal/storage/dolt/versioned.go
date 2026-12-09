@@ -241,6 +241,14 @@ func (s *DoltStore) GetStateHash(ctx context.Context) (string, error) {
 	return s.GetCurrentCommit(ctx)
 }
 
+var _ storage.ChangeCursorReader = (*DoltStore)(nil)
+
+// GetChangeCursor returns the change cursor over tables.
+// Implements storage.ChangeCursorReader.
+func (s *DoltStore) GetChangeCursor(ctx context.Context, tables []string) (string, error) {
+	return versioncontrolops.ChangeCursor(ctx, s.db, tables)
+}
+
 var _ storage.HeadHasher = (*DoltStore)(nil)
 
 // GetHeadHashes returns the HEAD commit hash and the hash of its root value.

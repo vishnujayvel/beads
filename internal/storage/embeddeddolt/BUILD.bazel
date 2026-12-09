@@ -124,6 +124,7 @@ go_test(
         "bootstrapper_contract_test.go",
         "cache_cleanup_test.go",
         "cache_test.go",
+        "change_cursor_test.go",
         "checked_wrapper_smoke_test.go",
         "child_id_test.go",
         "child_suffix_reserve_test.go",

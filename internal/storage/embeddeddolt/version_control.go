@@ -310,6 +310,20 @@ func (s *EmbeddedDoltStore) GetStateHash(ctx context.Context) (string, error) {
 	return hash, err
 }
 
+var _ storage.ChangeCursorReader = (*EmbeddedDoltStore)(nil)
+
+// GetChangeCursor returns the change cursor over tables.
+// Implements storage.ChangeCursorReader.
+func (s *EmbeddedDoltStore) GetChangeCursor(ctx context.Context, tables []string) (string, error) {
+	var cursor string
+	err := s.withDBConn(ctx, func(db versioncontrolops.DBConn) error {
+		var readErr error
+		cursor, readErr = versioncontrolops.ChangeCursor(ctx, db, tables)
+		return readErr
+	})
+	return cursor, err
+}
+
 var _ storage.HeadHasher = (*EmbeddedDoltStore)(nil)
 
 // GetHeadHashes returns the HEAD commit hash and the hash of its root value.
