@@ -1622,14 +1622,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`bd blocked` reports a failed parent lookup instead of dropping the
-  issues it would have explained, and no longer makes two queries per blocked
-  issue.** An issue held only by its blocked parent is listed with that parent
-  as its blocker; when that lookup failed, the error was ignored and those
-  issues were left out of the list with exit 0. The blocking-edge and parent
-  lookups now read up to 200 ids per query instead of one: on an embedded
-  workspace with 601 blocked issues, `bd blocked --json` went from about 1.7 s
-  to 0.35 s with the same output.
+- **`bd blocked` reports a failed parent lookup instead of silently omitting
+  issues blocked only by their parent, and reads blocking edges in batches.**
+  An issue held only by its blocked parent is listed with that parent as its
+  blocker; when that lookup failed, the error was ignored and those issues
+  were left out of the list with exit 0. The blocking-edge and parent lookups
+  also queried once per blocked issue per dependency table; they now read up
+  to 200 ids per query. On an embedded workspace with 601 blocked issues,
+  `bd blocked --json` went from about 1.7 s to 0.35 s with the same output.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"

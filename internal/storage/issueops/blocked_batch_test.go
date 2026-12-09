@@ -4,27 +4,13 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 
 	"github.com/steveyegge/beads/internal/types"
 )
-
-func blockedBatchMockTx(t *testing.T) (DBTX, sqlmock.Sqlmock) {
-	t.Helper()
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock.New: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	mock.ExpectBegin()
-	tx, err := db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	return tx, mock
-}
 
 func batchIDs(n int) []string {
 	ids := make([]string, n)
@@ -44,9 +30,9 @@ func batchArgs(ids []string) []driver.Value {
 
 // The blocked listing reads blocking edges for every blocked id. One query per
 // table per batch of queryBatchSize ids keeps that cost flat as the blocked set
-// grows, and every id still reaches the query exactly once.
+// grows, and every id still reaches each table's query exactly once.
 func TestLoadBlockingDepsForIssueIDsInTxQueriesOncePerBatch(t *testing.T) {
-	tx, mock := blockedBatchMockTx(t)
+	_, mock, tx := beginMockTx(t)
 	ids := batchIDs(queryBatchSize + 1)
 	batches := [][]string{ids[:queryBatchSize], ids[queryBatchSize:]}
 
@@ -74,14 +60,37 @@ func TestLoadBlockingDepsForIssueIDsInTxQueriesOncePerBatch(t *testing.T) {
 	}
 }
 
+func TestLoadBlockingDepsForIssueIDsInTxSendsAFullBatchInOneQuery(t *testing.T) {
+	_, mock, tx := beginMockTx(t)
+	ids := batchIDs(queryBatchSize)
+
+	mock.ExpectQuery(`FROM dependencies\s+WHERE issue_id IN`).
+		WithArgs(batchArgs(ids)...).
+		WillReturnRows(sqlmock.NewRows([]string{"issue_id", "depends_on_id", "type", "metadata"}))
+	mock.ExpectQuery(`FROM wisp_dependencies\s+WHERE issue_id IN`).
+		WillReturnError(errors.New("Error 1146 (42S02): table not found: wisp_dependencies"))
+
+	if _, err := loadBlockingDepsForIssueIDsInTx(t.Context(), tx, []string{"dependencies", "wisp_dependencies"}, ids); err != nil {
+		t.Fatalf("loadBlockingDepsForIssueIDsInTx: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A child with a parent row in both planes keeps the wisp-plane parent, the
+// table read last.
 func TestLoadParentIDsForChildrenInTxQueriesOncePerBatch(t *testing.T) {
-	tx, mock := blockedBatchMockTx(t)
+	_, mock, tx := beginMockTx(t)
 	ids := batchIDs(queryBatchSize + 1)
 	batches := [][]string{ids[:queryBatchSize], ids[queryBatchSize:]}
 
 	for _, table := range []string{"dependencies", "wisp_dependencies"} {
 		for _, batch := range batches {
 			rows := sqlmock.NewRows([]string{"issue_id", "depends_on_id"})
+			if table == "dependencies" && batch[0] == ids[0] {
+				rows.AddRow(ids[0], "bb-durable-parent")
+			}
 			if table == "wisp_dependencies" {
 				rows.AddRow(batch[0], "bb-parent")
 			}
@@ -96,7 +105,7 @@ func TestLoadParentIDsForChildrenInTxQueriesOncePerBatch(t *testing.T) {
 		t.Fatalf("loadParentIDsForChildrenInTx: %v", err)
 	}
 	want := map[string]string{ids[0]: "bb-parent", ids[queryBatchSize]: "bb-parent"}
-	if len(parents) != len(want) || parents[ids[0]] != "bb-parent" || parents[ids[queryBatchSize]] != "bb-parent" {
+	if !maps.Equal(parents, want) {
 		t.Fatalf("parents = %v, want %v", parents, want)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -108,7 +117,7 @@ func TestLoadParentIDsForChildrenInTxQueriesOncePerBatch(t *testing.T) {
 // lookup failure the listing tolerates; it must not cost one failed query per
 // remaining batch.
 func TestLoadParentIDsForChildrenInTxSkipsAMissingWispTableOnce(t *testing.T) {
-	tx, mock := blockedBatchMockTx(t)
+	_, mock, tx := beginMockTx(t)
 	ids := batchIDs(queryBatchSize + 1)
 
 	mock.ExpectQuery(`FROM dependencies\s+WHERE issue_id IN`).WillReturnRows(sqlmock.NewRows([]string{"issue_id", "depends_on_id"}))
@@ -128,7 +137,7 @@ func TestLoadParentIDsForChildrenInTxSkipsAMissingWispTableOnce(t *testing.T) {
 // When the parent lookup fails, bd blocked must report the failure rather than
 // print a list with that issue missing.
 func TestGetBlockedIssuesInTxReturnsTheParentLookupError(t *testing.T) {
-	tx, mock := blockedBatchMockTx(t)
+	_, mock, tx := beginMockTx(t)
 
 	mock.ExpectQuery(`SELECT id FROM issues\s+WHERE is_blocked = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("bb-child"))
