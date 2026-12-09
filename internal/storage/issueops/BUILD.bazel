@@ -113,6 +113,7 @@ go_library(
         "wake_defers.go",
         "wisp_filter_convert.go",
         "wisp_routing.go",
+        "write_attribution.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/storage/issueops",
     visibility = ["//:__subpackages__"],

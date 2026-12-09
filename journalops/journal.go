@@ -36,6 +36,9 @@ type Row struct {
 	IssueJSON   string
 	DepJSON     string
 	CommentJSON string
+	// Attribution is the row's attribution document as JSON ("" when the
+	// writer supplied none): how the write was made, never who owns it.
+	Attribution string
 }
 
 // Page is one journal read that also reports how far behind the caller is: the

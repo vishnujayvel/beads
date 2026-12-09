@@ -64,7 +64,7 @@ var requiredJournalColumns = []string{"seq", "ts", "op", "issue_id"}
 // optionalJournalColumns are the columns a pre-merge lineage may lack. Order
 // matches the canonical INSERT column order a healthy table has carried since
 // migration 0066/ignored 0025 added actor.
-var optionalJournalColumns = []string{"actor", "issue_json", "dep_json", "comment_json"}
+var optionalJournalColumns = []string{"actor", "issue_json", "dep_json", "comment_json", "attribution"}
 
 // JournalShape records which OPTIONAL bd_events_journal columns exist on one
 // store's table. A nil *JournalShape is never handed to a caller; probing a
@@ -75,6 +75,7 @@ type JournalShape struct {
 	HasIssueJSON   bool
 	HasDepJSON     bool
 	HasCommentJSON bool
+	HasAttribution bool
 }
 
 // missingOptional names the optional columns this shape does not have, in
@@ -97,6 +98,9 @@ func (s *JournalShape) missingOptional() []string {
 	if !s.HasCommentJSON {
 		missing = append(missing, "comment_json")
 	}
+	if !s.HasAttribution {
+		missing = append(missing, "attribution")
+	}
 	return missing
 }
 
@@ -112,6 +116,7 @@ var canonicalJournalShape = &JournalShape{
 	HasIssueJSON:   true,
 	HasDepJSON:     true,
 	HasCommentJSON: true,
+	HasAttribution: true,
 }
 
 // ErrJournalShapeUnsupported is the sentinel errors.Is matches against any
@@ -203,6 +208,7 @@ func ProbeJournalShape(ctx context.Context, q DBTX) (*JournalShape, error) {
 		HasIssueJSON:   present["issue_json"],
 		HasDepJSON:     present["dep_json"],
 		HasCommentJSON: present["comment_json"],
+		HasAttribution: present["attribution"],
 	}
 	warnJournalShapeDegraded(shape)
 	return shape, nil

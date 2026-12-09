@@ -285,8 +285,10 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	if schema.LatestVersion() != 74 {
-		t.Fatalf("this fixture rebuilds the v72 shape for migrations 0073 (arrival_seq, which this binary's reads select) and 0074 (the id tombstone tables); LatestVersion() = %d, retarget it", schema.LatestVersion())
+	// 0075 (the clone-local journal's attribution column) is guarded on its
+	// column, so the cursor rewind alone replays it as a no-op.
+	if schema.LatestVersion() != 75 {
+		t.Fatalf("this fixture rebuilds the v72 shape for migrations 0073 (arrival_seq, which this binary's reads select) and 0074 (the id tombstone tables), with 0075 replaying as a no-op; LatestVersion() = %d, retarget it", schema.LatestVersion())
 	}
 
 	bd := buildBDForInitTests(t)

@@ -510,6 +510,11 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 		commentJSON = string(b)
 	}
 
+	attribution, err := writeAttributionJSON(ctx)
+	if err != nil {
+		return fmt.Errorf("journal: marshal attribution for %s: %w", issueID, err)
+	}
+
 	shape := journalShapeFor(tx)
 	// record writes the journal row at seq. prior is the stamp an earlier
 	// attempt in this transaction already wrote (0 for none), which the retry
@@ -529,7 +534,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 			}
 			issueJSON = string(b)
 		}
-		query, args := journalInsert(shape, seq, op, issueID, actor, issueJSON, depJSON, commentJSON)
+		query, args := journalInsert(shape, seq, op, issueID, actor, issueJSON, depJSON, commentJSON, attribution)
 		_, err := tx.ExecContext(ctx, query, args...)
 		return err
 	}
@@ -570,7 +575,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 // journalInsert builds insertEventRow's INSERT and its arguments for one
 // journal row: seq, ts, op and issue_id always, then each optional column
 // shape says the table has, in the order the INSERT has always named them.
-func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor string, issueJSON, depJSON, commentJSON any) (string, []any) {
+func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor string, issueJSON, depJSON, commentJSON, attribution any) (string, []any) {
 	type optionalJournalValue struct {
 		column string
 		value  any
@@ -587,6 +592,9 @@ func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor st
 	}
 	if shape.HasCommentJSON {
 		optionalValues = append(optionalValues, optionalJournalValue{"comment_json", commentJSON})
+	}
+	if shape.HasAttribution {
+		optionalValues = append(optionalValues, optionalJournalValue{"attribution", attribution})
 	}
 	columns := make([]string, 0, 4+len(optionalValues))
 	columns = append(columns, "seq", "ts", "op", "issue_id")
