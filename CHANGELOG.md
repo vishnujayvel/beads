@@ -1622,6 +1622,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd sql --help` no longer shows a write against a table that does not
+  exist.** Its examples included `DELETE FROM dirty_issues ...`, but no
+  migration creates `dirty_issues`, so copying the example failed with a
+  table-not-found error. The example now deletes a label row. CONTRIBUTING's
+  "Database Inspection" snippet used `bd query` for raw SQL; `bd query` takes
+  its own filter language, so the snippet now uses `bd sql`.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

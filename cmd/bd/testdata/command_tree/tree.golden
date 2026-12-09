@@ -6916,7 +6916,7 @@ bd sql
     | Examples:
     |   bd sql 'SELECT COUNT(*) FROM issues'
     |   bd sql 'SELECT id, title FROM issues WHERE status = "open" LIMIT 5'
-    |   bd sql 'DELETE FROM dirty_issues WHERE issue_id = "bd-abc123"'
+    |   bd sql 'DELETE FROM labels WHERE issue_id = "bd-abc123" AND label = "stale"'
     |   bd sql --csv 'SELECT id, title, status FROM issues'
     |
     | The query is passed directly to the database. Reads (SELECT, WITH ... SELECT,

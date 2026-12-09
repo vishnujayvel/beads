@@ -347,9 +347,9 @@ bd ready
 
 ```bash
 # Inspect the Dolt database directly
-bd query "SELECT * FROM issues"
-bd query "SELECT * FROM dependencies"
-bd query "SELECT * FROM events WHERE issue_id = 'test-1'"
+bd sql "SELECT * FROM issues"
+bd sql "SELECT * FROM dependencies"
+bd sql "SELECT * FROM events WHERE issue_id = 'test-1'"
 ```
 
 ### Updating Nix flake.lock (without nix installed)
