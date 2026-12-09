@@ -1627,8 +1627,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sync from a good one, and `--json` printed each peer's error as `{}`. It
   still attempts every peer, then exits 1 when any peer failed, or 2 (as `bd
   sync` does for conflicts) when no `--strategy` was given and every failure
-  is a merge conflict. Text mode ends with an `Error:` summary of the failed peers on
-  stderr, and `--json` carries each peer's `Error` and
+  is a merge conflict. Text mode ends with an `Error:` summary of the failed
+  peers on stderr, and `--json` carries each peer's `Error` and
   `PushError` as message strings (or `null`) under the same keys. A skipped
   push still exits 0.
 

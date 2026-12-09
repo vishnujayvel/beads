@@ -198,7 +198,7 @@ func TestEmbeddedFederationSyncFailingPeer(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 			t.Fatalf("parse --json output: %v\n%s", err, stdout)
 		}
-		if strings.Contains(stderr, "federation sync failed") {
+		if strings.Contains(stderr, "Error:") {
 			t.Errorf("--json should not add the text-mode summary, stderr:\n%s", stderr)
 		}
 		if len(out.Results) != 2 {
