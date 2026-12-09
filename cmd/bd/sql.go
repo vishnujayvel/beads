@@ -23,7 +23,7 @@ Useful for debugging, maintenance, and working around bugs in higher-level comma
 Examples:
   bd sql 'SELECT COUNT(*) FROM issues'
   bd sql 'SELECT id, title FROM issues WHERE status = "open" LIMIT 5'
-  bd sql 'DELETE FROM labels WHERE issue_id = "bd-abc123" AND label = "stale"'
+  bd sql 'SELECT label, COUNT(*) FROM labels GROUP BY label'
   bd sql --csv 'SELECT id, title, status FROM issues'
 
 The query is passed directly to the database. Reads (SELECT, WITH ... SELECT,

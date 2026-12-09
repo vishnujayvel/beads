@@ -1625,9 +1625,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`bd sql --help` no longer shows a write against a table that does not
   exist.** Its examples included `DELETE FROM dirty_issues ...`, but no
   migration creates `dirty_issues`, so copying the example failed with a
-  table-not-found error. The example now deletes a label row. CONTRIBUTING's
-  "Database Inspection" snippet used `bd query` for raw SQL; `bd query` takes
-  its own filter language, so the snippet now uses `bd sql`.
+  table-not-found error. The example is now a read-only label count.
+  CONTRIBUTING's "Database Inspection" snippet and the Go extension example's
+  README pointed at `bd query` for raw SQL; `bd query` takes its own filter
+  language, so both now name `bd sql`, and CONTRIBUTING notes that `bd sql`
+  needs server mode.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"

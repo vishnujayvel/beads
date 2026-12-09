@@ -346,7 +346,7 @@ bd ready
 ### Database Inspection
 
 ```bash
-# Inspect the Dolt database directly
+# Inspect the Dolt database directly (bd sql needs server mode: bd init --server)
 bd sql "SELECT * FROM issues"
 bd sql "SELECT * FROM dependencies"
 bd sql "SELECT * FROM events WHERE issue_id = 'test-1'"
