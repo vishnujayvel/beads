@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +81,128 @@ func TestFormatFederationPeerListJSONPreservesLegacyKeys(t *testing.T) {
 	if strings.Contains(body, `"name"`) || strings.Contains(body, `"url"`) {
 		t.Fatalf("formatted JSON should not expose lowercase RemoteInfo storage tags, got %s", body)
 	}
+}
+
+func TestFederationSyncFailuresExitCode(t *testing.T) {
+	conflict := []storage.Conflict{{Field: "issues"}}
+	tests := []struct {
+		name       string
+		results    []*storage.SyncResult
+		wantFailed int
+		wantCode   int
+	}{
+		{"all synced", []*storage.SyncResult{{Peer: "a"}, {Peer: "b"}}, 0, 0},
+		{"skipped push is not a failure", []*storage.SyncResult{{Peer: "a", PushError: errors.New("no push")}}, 0, 0},
+		{"fetch failure", []*storage.SyncResult{{Peer: "a", Error: errors.New("fetch failed")}}, 1, 1},
+		{"one of two fails", []*storage.SyncResult{{Peer: "a"}, {Peer: "b", Error: errors.New("fetch failed")}}, 1, 1},
+		{"unresolved conflicts only", []*storage.SyncResult{{Peer: "a", Conflicts: conflict, Error: errors.New("merge conflicts")}}, 1, ExitSyncConflict},
+		{"conflict plus transport failure", []*storage.SyncResult{
+			{Peer: "a", Conflicts: conflict, Error: errors.New("merge conflicts")},
+			{Peer: "b", Error: errors.New("fetch failed")},
+		}, 2, 1},
+		{"failure after conflicts were resolved", []*storage.SyncResult{
+			{Peer: "a", Conflicts: conflict, ConflictsResolved: true, Error: errors.New("recompute failed")},
+		}, 1, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			failed, code := federationSyncFailures(tt.results)
+			if failed != tt.wantFailed || code != tt.wantCode {
+				t.Errorf("federationSyncFailures() = (%d, %d), want (%d, %d)", failed, code, tt.wantFailed, tt.wantCode)
+			}
+		})
+	}
+}
+
+func TestFederationSyncJSONResultRendersErrorText(t *testing.T) {
+	raw, err := json.Marshal([]federationSyncJSONResult{
+		newFederationSyncJSONResult(&storage.SyncResult{Peer: "down", Error: errors.New("fetch failed: no such remote")}),
+		newFederationSyncJSONResult(&storage.SyncResult{Peer: "up", Fetched: true, PushError: errors.New("permission denied")}),
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	legacyKeys := []string{"Peer", "StartTime", "EndTime", "Fetched", "Merged", "Pushed",
+		"PulledCommits", "PushedCommits", "Conflicts", "ConflictsResolved", "Error", "PushError"}
+	for i, obj := range got {
+		assertExactJSONKeys(t, fmt.Sprintf("results[%d]", i), obj, legacyKeys...)
+	}
+	if string(got[0]["Error"]) != `"fetch failed: no such remote"` || string(got[0]["PushError"]) != "null" {
+		t.Errorf("failed peer: Error=%s PushError=%s", got[0]["Error"], got[0]["PushError"])
+	}
+	if string(got[1]["Error"]) != "null" || string(got[1]["PushError"]) != `"permission denied"` {
+		t.Errorf("synced peer: Error=%s PushError=%s", got[1]["Error"], got[1]["PushError"])
+	}
+}
+
+// TestEmbeddedFederationSyncFailingPeer runs bd federation sync against peers
+// whose remotes do not exist: the command must exit non-zero and say why.
+func TestEmbeddedFederationSyncFailingPeer(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt federation tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, _, _ := bdInit(t, bd, "--prefix", "fdsyf")
+	for _, peer := range []string{"gone-a", "gone-b"} {
+		bdFederation(t, bd, dir, "add-peer", peer, "file://"+filepath.Join(t.TempDir(), peer))
+	}
+
+	runSync := func(args ...string) (string, string, int) {
+		t.Helper()
+		cmd := exec.Command(bd, append([]string{"federation", "sync"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = bdEnv(dir)
+		stdout, stderr, err := runCommandBuffers(t, cmd)
+		var exitErr *exec.ExitError
+		if err != nil && !errors.As(err, &exitErr) {
+			t.Fatalf("bd federation sync %v: %v", args, err)
+		}
+		code := 0
+		if exitErr != nil {
+			code = exitErr.ExitCode()
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	t.Run("text", func(t *testing.T) {
+		stdout, stderr, code := runSync()
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "federation sync failed for 2 of 2 peer(s)") {
+			t.Errorf("stderr should summarize the failed peers, got:\n%s", stderr)
+		}
+	})
+
+	t.Run("json", func(t *testing.T) {
+		stdout, stderr, code := runSync("--json")
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		var out struct {
+			Results []struct {
+				Peer  string
+				Error *string
+			}
+		}
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("parse --json output: %v\n%s", err, stdout)
+		}
+		if len(out.Results) != 2 {
+			t.Fatalf("want 2 results, got %d: %s", len(out.Results), stdout)
+		}
+		for _, r := range out.Results {
+			if r.Error == nil || *r.Error == "" {
+				t.Errorf("peer %s: Error should carry the failure text, got:\n%s", r.Peer, stdout)
+			}
+		}
+	})
 }
 
 // TestEmbeddedFederationPeers and TestEmbeddedFederationStatus were split

@@ -1622,6 +1622,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd federation sync` reports failed peers.** It exited 0 even when every
+  peer failed to fetch or merge, so a script or timer could not tell a failed
+  sync from a good one, and `--json` printed each peer's error as `{}`. It
+  still attempts every peer, then exits 1 when any peer failed, or 2 (as `bd
+  sync` does for conflicts) when every failure is a merge conflict that needs
+  `--strategy`. Text mode ends with `Error: federation sync failed for N of M
+  peer(s)` on stderr, and `--json` carries each peer's `Error` and
+  `PushError` as message strings (or `null`) under the same keys. A skipped
+  push still exits 0.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a

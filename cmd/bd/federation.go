@@ -50,6 +50,11 @@ Handles merge conflicts using the configured strategy:
 If no strategy is specified and conflicts occur, the sync will pause
 and report which tables have conflicts for manual resolution.
 
+Exit codes (every peer is attempted before the command exits):
+  0  every peer synced (a skipped push is reported but does not fail)
+  1  at least one peer failed (fetch, merge, commit or resolution error)
+  2  every failed peer stopped on merge conflicts that need --strategy
+
 Examples:
   bd federation sync                      # Sync with all peers
   bd federation sync --peer town-beta     # Sync with specific peer
@@ -197,6 +202,12 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 		}
 
 		result, err := ds.Sync(ctx, peer, federationStrategy)
+		if result == nil {
+			result = &storage.SyncResult{Peer: peer}
+		}
+		if err != nil && result.Error == nil {
+			result.Error = err
+		}
 		results = append(results, result)
 
 		if err != nil {
@@ -237,13 +248,72 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	failed, code := federationSyncFailures(results)
 	if jsonOutput {
-		return outputJSON(map[string]interface{}{
+		jsonResults := make([]federationSyncJSONResult, len(results))
+		for i, r := range results {
+			jsonResults[i] = newFederationSyncJSONResult(r)
+		}
+		if err := outputJSON(map[string]interface{}{
 			"peers":   peers,
-			"results": results,
-		})
+			"results": jsonResults,
+		}); err != nil {
+			return err
+		}
+	} else if failed > 0 {
+		fmt.Fprintf(os.Stderr, "Error: federation sync failed for %d of %d peer(s)\n", failed, len(results))
+	}
+	if code != 0 {
+		return &exitError{Code: code}
 	}
 	return nil
+}
+
+// federationSyncJSONResult is a SyncResult as --json prints it. SyncResult's
+// error fields are interfaces, which encoding/json renders as {}.
+type federationSyncJSONResult struct {
+	*storage.SyncResult
+	Error     *string `json:"Error"`
+	PushError *string `json:"PushError"`
+}
+
+func newFederationSyncJSONResult(r *storage.SyncResult) federationSyncJSONResult {
+	return federationSyncJSONResult{
+		SyncResult: r,
+		Error:      federationErrorText(r.Error),
+		PushError:  federationErrorText(r.PushError),
+	}
+}
+
+func federationErrorText(err error) *string {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	return &msg
+}
+
+// federationSyncFailures counts the peers whose sync failed and picks the exit
+// code: ExitSyncConflict when every failure is an unresolved merge conflict,
+// otherwise 1. A skipped push (PushError) is not a failure.
+func federationSyncFailures(results []*storage.SyncResult) (failed, code int) {
+	conflictsOnly := true
+	for _, r := range results {
+		if r.Error == nil {
+			continue
+		}
+		failed++
+		if len(r.Conflicts) == 0 || r.ConflictsResolved {
+			conflictsOnly = false
+		}
+	}
+	if failed == 0 {
+		return 0, 0
+	}
+	if conflictsOnly {
+		return failed, ExitSyncConflict
+	}
+	return failed, 1
 }
 
 func runFederationStatus(cmd *cobra.Command, args []string) error {
