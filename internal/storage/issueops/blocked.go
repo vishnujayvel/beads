@@ -276,22 +276,13 @@ func GetBlockedIssuesInTx(ctx context.Context, tx DBTX, filter types.WorkFilter)
 		issueMap[issue.ID] = issue
 	}
 
-	// --parent covers every descendant, as in GetReadyWork (GH#3396).
+	// --parent matches GetReadyWork (GH#3396): every descendant by
+	// parent-child edge, plus dotted ids that have no parent-child edge.
 	var parentChildSet map[string]bool
 	if filter.ParentID != nil {
-		parentID := *filter.ParentID
-		descendants, err := GetDescendantIDsInTx(ctx, tx, parentID, 0)
+		parentChildSet, err = blockedParentScopeInTx(ctx, tx, *filter.ParentID, blockerMap)
 		if err != nil {
-			return nil, fmt.Errorf("get blocked issues: parent descendants: %w", err)
-		}
-		parentChildSet = make(map[string]bool, len(descendants))
-		for _, id := range descendants {
-			parentChildSet[id] = true
-		}
-		for id := range blockerMap {
-			if strings.HasPrefix(id, parentID+".") {
-				parentChildSet[id] = true
-			}
+			return nil, err
 		}
 	}
 
@@ -319,4 +310,33 @@ func GetBlockedIssuesInTx(ctx context.Context, tx DBTX, filter types.WorkFilter)
 	})
 
 	return results, nil
+}
+
+// blockedParentScopeInTx returns the ids of blockerMap that --parent parentID
+// keeps.
+func blockedParentScopeInTx(ctx context.Context, tx DBTX, parentID string, blockerMap map[string][]string) (map[string]bool, error) {
+	descendants, err := GetDescendantIDsInTx(ctx, tx, parentID, 0)
+	if err != nil {
+		return nil, fmt.Errorf("get blocked issues: parent descendants: %w", err)
+	}
+	scope := make(map[string]bool, len(descendants))
+	for _, id := range descendants {
+		scope[id] = true
+	}
+	var dotted []string
+	for id := range blockerMap {
+		if !scope[id] && strings.HasPrefix(id, parentID+".") {
+			dotted = append(dotted, id)
+		}
+	}
+	parented, err := getParentedIDSetInTx(ctx, tx, dotted)
+	if err != nil {
+		return nil, fmt.Errorf("get blocked issues: %w", err)
+	}
+	for _, id := range dotted {
+		if _, hasParent := parented[id]; !hasParent {
+			scope[id] = true
+		}
+	}
+	return scope, nil
 }

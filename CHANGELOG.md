@@ -1626,9 +1626,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   direct parent-child children and ids that start with the parent's, so a
   blocked grandchild under a child linked by an explicit parent-child edge
   was left out, though the flag's help says "Filter to descendants" and `bd
-  ready --parent` already walks the whole subtree (GH#3396). It now uses the
-  same descendant walk as `bd ready`, and a failed walk is an error instead
-  of a silently narrower listing.
+  ready --parent` already walks the whole subtree (GH#3396). It now uses
+  `bd ready`'s scope: every descendant by parent-child edge, plus dotted ids
+  that have no parent-child edge (so an issue re-parented elsewhere is no
+  longer listed under its old parent). A failed walk is an error instead of
+  a silently narrower listing.
 
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"

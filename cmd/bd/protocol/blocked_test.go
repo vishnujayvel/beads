@@ -53,23 +53,29 @@ func TestProtocol_WaitsForAppearsInBlocked(t *testing.T) {
 }
 
 // TestProtocol_BlockedParentFilterIsTransitive pins `bd blocked --parent <id>`
-// to every descendant, as `bd ready --parent` is (GH#3396): a blocked
-// grandchild reached through an explicit parent-child edge, whose id does not
-// start with the parent's, must be listed.
+// to the scope `bd ready --parent` uses (GH#3396): every descendant by
+// parent-child edge, plus dotted ids that have no parent-child edge.
 func TestProtocol_BlockedParentFilterIsTransitive(t *testing.T) {
 	t.Parallel()
 	w := newWorkspace(t)
 
 	epic := w.create("--title", "Program epic", "--type", "epic")
+	other := w.create("--title", "Other epic", "--type", "epic")
 	child := w.create("--title", "Work package", "--type", "task", "--parent", epic)
-	grandchild := w.create("--title", "Unit under the work package", "--type", "task", "--parent", child)
+	// Control: a dotted id under the epic.
+	dottedGrandchild := w.create("--title", "Unit under the work package", "--type", "task", "--parent", child)
+	// Regression: reached only through an explicit parent-child edge, so its
+	// id does not start with the epic's.
 	adopted := w.create("--title", "Adopted child (edge, not dotted id)", "--type", "task")
 	w.run("dep", "add", adopted, epic, "--type", "parent-child")
-	adoptedKid := w.create("--title", "Child of the adopted child", "--type", "task", "--parent", adopted)
+	edgeGrandchild := w.create("--title", "Child of the adopted child", "--type", "task", "--parent", adopted)
+	// Excluded: a dotted id under the epic that now belongs to another parent.
+	reparented := w.create("--title", "Moved to the other epic", "--type", "task", "--parent", epic)
+	w.run("update", reparented, "--parent", other)
 	unrelated := w.create("--title", "Unrelated blocked work", "--type", "task")
 
 	blocker := w.create("--title", "Blocker", "--type", "task")
-	for _, id := range []string{grandchild, adoptedKid, unrelated} {
+	for _, id := range []string{dottedGrandchild, edgeGrandchild, reparented, unrelated} {
 		w.run("dep", "add", id, blocker)
 	}
 
@@ -80,6 +86,6 @@ func TestProtocol_BlockedParentFilterIsTransitive(t *testing.T) {
 			got = append(got, id)
 		}
 	}
-	requireStringSetEqual(t, got, []string{grandchild, adoptedKid},
+	requireStringSetEqual(t, got, []string{dottedGrandchild, edgeGrandchild},
 		"`bd blocked --parent "+epic+"` blocked descendants")
 }
