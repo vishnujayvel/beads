@@ -84,8 +84,9 @@ passes the tag inline (`-tags gms_pure_go`).
 
 ### Source-time guard: `scripts/check-build-tags.sh`
 
-CI runs `scripts/check-build-tags.sh` on every PR (see the `Check build-tag
-policy` job in `.github/workflows/pr.yml`). It fails if any tracked shell script,
+CI runs `scripts/check-build-tags.sh` on every PR as the Bazel test
+`//scripts/repochecks:build_tags_test`, in the `bazel-test` job of
+`.github/workflows/bazel.yml`. It fails if any tracked shell script,
 git hook, or the Makefile contains a
 `go build|test|run|generate|install` invocation that:
 

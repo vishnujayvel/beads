@@ -491,10 +491,13 @@ and from the local `dolt` CLI in the suites that use
 `testutil.RequireDoltBinary`. Lanes that set
 `BEADS_TEST_REQUIRE_DOLT_CONTAINER=1` fail instead of skipping. Two limitations
 of the containerized path are worth recognizing before reading a failure as a
-product bug. Neither failure mode manifests in production or on GitHub Actions:
-CI exercises this same containerized path green on every risk-tier PR, and
-`.github/workflows/pr-risk.yml` pulls the pinned image precisely to defeat the
-self-skip. A hang there is a real bug, not this section's subject.
+product bug. Neither failure mode manifests in production or in CI, which
+starts no containers: the Bazel dolt-server targets run every
+`dolt sql-server` from the pinned dolt binary as a child of the test process
+(`BEADS_TEST_DOLT_SERVER=local`; see the `doltserver` config in `.bazelrc`)
+and set `BEADS_TEST_REQUIRE_DOLT_CONTAINER=1`, so a server that cannot start
+fails the target instead of skipping. A hang there is a real bug, not this
+section's subject.
 
 **Migration 0032 hangs over the wire protocol.** Migration `0032`
 (`drop_schema_migrations_applied_at`) hangs indefinitely when applied through
@@ -517,8 +520,8 @@ shape. Evidence chain in `be-j3szz`. Use `BEADS_TEST_SKIP=dolt` unless the
 container path is what you are testing.
 
 **Disabling Ryuk removes the container safety net.** This repository sets no
-`TESTCONTAINERS_RYUK_DISABLED`, so CI runs with Ryuk — testcontainers-go's
-orphan-reaper sidecar — enabled. The podman-rootless flow generally requires
+`TESTCONTAINERS_RYUK_DISABLED`, so a containerized run keeps Ryuk —
+testcontainers-go's orphan-reaper sidecar — enabled. The podman-rootless flow generally requires
 turning it off by hand (`TESTCONTAINERS_RYUK_DISABLED=true`), because under
 rootless podman Ryuk frequently cannot start: it wants the runtime socket. See
 `be-w3n2m`. With Ryuk off, nothing reaps a container whose test process exited
