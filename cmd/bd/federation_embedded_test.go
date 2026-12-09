@@ -87,26 +87,30 @@ func TestFederationSyncFailuresExitCode(t *testing.T) {
 	conflict := []storage.Conflict{{Field: "issues"}}
 	tests := []struct {
 		name       string
+		strategy   string
 		results    []*storage.SyncResult
 		wantFailed int
 		wantCode   int
 	}{
-		{"all synced", []*storage.SyncResult{{Peer: "a"}, {Peer: "b"}}, 0, 0},
-		{"skipped push is not a failure", []*storage.SyncResult{{Peer: "a", PushError: errors.New("no push")}}, 0, 0},
-		{"fetch failure", []*storage.SyncResult{{Peer: "a", Error: errors.New("fetch failed")}}, 1, 1},
-		{"one of two fails", []*storage.SyncResult{{Peer: "a"}, {Peer: "b", Error: errors.New("fetch failed")}}, 1, 1},
-		{"unresolved conflicts only", []*storage.SyncResult{{Peer: "a", Conflicts: conflict, Error: errors.New("merge conflicts")}}, 1, ExitSyncConflict},
-		{"conflict plus transport failure", []*storage.SyncResult{
+		{"all synced", "", []*storage.SyncResult{{Peer: "a"}, {Peer: "b"}}, 0, 0},
+		{"skipped push is not a failure", "", []*storage.SyncResult{{Peer: "a", PushError: errors.New("no push")}}, 0, 0},
+		{"fetch failure", "", []*storage.SyncResult{{Peer: "a", Error: errors.New("fetch failed")}}, 1, 1},
+		{"one of two fails", "", []*storage.SyncResult{{Peer: "a"}, {Peer: "b", Error: errors.New("fetch failed")}}, 1, 1},
+		{"unresolved conflicts only", "", []*storage.SyncResult{{Peer: "a", Conflicts: conflict, Error: errors.New("merge conflicts")}}, 1, ExitSyncConflict},
+		{"conflict plus transport failure", "", []*storage.SyncResult{
 			{Peer: "a", Conflicts: conflict, Error: errors.New("merge conflicts")},
 			{Peer: "b", Error: errors.New("fetch failed")},
 		}, 2, 1},
-		{"failure after conflicts were resolved", []*storage.SyncResult{
+		{"failure after conflicts were resolved", "ours", []*storage.SyncResult{
 			{Peer: "a", Conflicts: conflict, ConflictsResolved: true, Error: errors.New("recompute failed")},
+		}, 1, 1},
+		{"resolution failed with a strategy", "theirs", []*storage.SyncResult{
+			{Peer: "a", Conflicts: conflict, Error: errors.New("conflict resolution failed for issues")},
 		}, 1, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			failed, code := federationSyncFailures(tt.results)
+			failed, code := federationSyncFailures(tt.results, tt.strategy)
 			if failed != tt.wantFailed || code != tt.wantCode {
 				t.Errorf("federationSyncFailures() = (%d, %d), want (%d, %d)", failed, code, tt.wantFailed, tt.wantCode)
 			}
@@ -193,6 +197,9 @@ func TestEmbeddedFederationSyncFailingPeer(t *testing.T) {
 		}
 		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 			t.Fatalf("parse --json output: %v\n%s", err, stdout)
+		}
+		if strings.Contains(stderr, "federation sync failed") {
+			t.Errorf("--json should not add the text-mode summary, stderr:\n%s", stderr)
 		}
 		if len(out.Results) != 2 {
 			t.Fatalf("want 2 results, got %d: %s", len(out.Results), stdout)

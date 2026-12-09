@@ -2695,7 +2695,8 @@ bd federation sync
     | Exit codes (every peer is attempted before the command exits):
     |   0  every peer synced (a skipped push is reported but does not fail)
     |   1  at least one peer failed (fetch, merge, commit or resolution error)
-    |   2  every failed peer stopped on merge conflicts that need --strategy
+    |   2  every failed peer stopped on merge conflicts and no --strategy was given
+    |      (an unresolved conflict can make later peers fail too, which exits 1)
     |
     | Examples:
     |   bd federation sync                      # Sync with all peers

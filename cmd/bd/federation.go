@@ -53,7 +53,8 @@ and report which tables have conflicts for manual resolution.
 Exit codes (every peer is attempted before the command exits):
   0  every peer synced (a skipped push is reported but does not fail)
   1  at least one peer failed (fetch, merge, commit or resolution error)
-  2  every failed peer stopped on merge conflicts that need --strategy
+  2  every failed peer stopped on merge conflicts and no --strategy was given
+     (an unresolved conflict can make later peers fail too, which exits 1)
 
 Examples:
   bd federation sync                      # Sync with all peers
@@ -202,6 +203,7 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 		}
 
 		result, err := ds.Sync(ctx, peer, federationStrategy)
+		// The exit code reads result.Error, so keep it set for any SyncStore.
 		if result == nil {
 			result = &storage.SyncResult{Peer: peer}
 		}
@@ -248,7 +250,7 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	failed, code := federationSyncFailures(results)
+	failed, code := federationSyncFailures(results, federationStrategy)
 	if jsonOutput {
 		jsonResults := make([]federationSyncJSONResult, len(results))
 		for i, r := range results {
@@ -260,6 +262,8 @@ func runFederationSync(cmd *cobra.Command, args []string) error {
 		}); err != nil {
 			return err
 		}
+	} else if code == ExitSyncConflict {
+		fmt.Fprintf(os.Stderr, "Error: %d of %d peer(s) have unresolved conflicts (use --strategy ours|theirs)\n", failed, len(results))
 	} else if failed > 0 {
 		fmt.Fprintf(os.Stderr, "Error: federation sync failed for %d of %d peer(s)\n", failed, len(results))
 	}
@@ -294,10 +298,12 @@ func federationErrorText(err error) *string {
 }
 
 // federationSyncFailures counts the peers whose sync failed and picks the exit
-// code: ExitSyncConflict when every failure is an unresolved merge conflict,
-// otherwise 1. A skipped push (PushError) is not a failure.
-func federationSyncFailures(results []*storage.SyncResult) (failed, code int) {
-	conflictsOnly := true
+// code: ExitSyncConflict when no strategy was given and every failure is an
+// unresolved merge conflict, otherwise 1. With a strategy, a conflict that
+// still fails is a resolution error. A skipped push (PushError) is not a
+// failure.
+func federationSyncFailures(results []*storage.SyncResult, strategy string) (failed, code int) {
+	conflictsOnly := strategy == ""
 	for _, r := range results {
 		if r.Error == nil {
 			continue
