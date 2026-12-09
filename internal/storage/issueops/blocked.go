@@ -124,42 +124,6 @@ func GetChildrenWithParentsInTx(ctx context.Context, tx DBTX, parentIDs []string
 	return result, nil
 }
 
-//nolint:gosec // G201: tables are hardcoded
-func GetChildrenOfIssuesInTx(ctx context.Context, tx DBTX, parentIDs []string) ([]string, error) {
-	if len(parentIDs) == 0 {
-		return nil, nil
-	}
-	var children []string
-	for _, depTable := range []string{"dependencies", "wisp_dependencies"} {
-		query := fmt.Sprintf(`
-			SELECT issue_id FROM %s
-			WHERE type = 'parent-child' AND %s = ?
-		`, depTable, DepTargetExpr)
-		for _, parentID := range parentIDs {
-			rows, err := tx.QueryContext(ctx, query, parentID)
-			if err != nil {
-				if optionalBlockedTable(depTable) && isTableNotExistError(err) {
-					break
-				}
-				return nil, fmt.Errorf("get children of issues from %s: %w", depTable, err)
-			}
-			for rows.Next() {
-				var childID string
-				if err := rows.Scan(&childID); err != nil {
-					_ = rows.Close()
-					return nil, fmt.Errorf("scan child: %w", err)
-				}
-				children = append(children, childID)
-			}
-			_ = rows.Close()
-			if err := rows.Err(); err != nil {
-				return nil, fmt.Errorf("children rows from %s: %w", depTable, err)
-			}
-		}
-	}
-	return children, nil
-}
-
 func GetDescendantIDsInTx(ctx context.Context, tx DBTX, rootID string, maxDepth int) ([]string, error) {
 	if rootID == "" {
 		return nil, nil
@@ -312,15 +276,17 @@ func GetBlockedIssuesInTx(ctx context.Context, tx DBTX, filter types.WorkFilter)
 		issueMap[issue.ID] = issue
 	}
 
+	// --parent covers every descendant, as in GetReadyWork (GH#3396).
 	var parentChildSet map[string]bool
 	if filter.ParentID != nil {
-		parentChildSet = make(map[string]bool)
 		parentID := *filter.ParentID
-		children, childErr := GetChildrenOfIssuesInTx(ctx, tx, []string{parentID})
-		if childErr == nil {
-			for _, childID := range children {
-				parentChildSet[childID] = true
-			}
+		descendants, err := GetDescendantIDsInTx(ctx, tx, parentID, 0)
+		if err != nil {
+			return nil, fmt.Errorf("get blocked issues: parent descendants: %w", err)
+		}
+		parentChildSet = make(map[string]bool, len(descendants))
+		for _, id := range descendants {
+			parentChildSet[id] = true
 		}
 		for id := range blockerMap {
 			if strings.HasPrefix(id, parentID+".") {

@@ -1622,6 +1622,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd blocked --parent` lists every blocked descendant.** It matched only
+  direct parent-child children and ids that start with the parent's, so a
+  blocked grandchild under a child linked by an explicit parent-child edge
+  was left out, though the flag's help says "Filter to descendants" and `bd
+  ready --parent` already walks the whole subtree (GH#3396). It now uses the
+  same descendant walk as `bd ready`, and a failed walk is an error instead
+  of a silently narrower listing.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
