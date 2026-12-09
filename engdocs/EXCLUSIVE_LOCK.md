@@ -1,10 +1,11 @@
 # Exclusive Lock Protocol
 
 > **Status: not implemented in this tree.** No bd code reads or honours
-> `.beads/.exclusive-lock`; `bd doctor` only lists it among the runtime files
-> that belong in `.beads/.gitignore`. The server behaviour below describes a
-> protocol bd does not run, and `types.NewExclusiveLock`, used in the Go
-> examples, does not exist. Treat this page as a design record, not a
+> `.beads/.exclusive-lock`. bd only names it as a runtime file: in the
+> `.beads/.gitignore` template that `bd init` and `bd doctor --fix` write, and
+> in `bd doctor`'s tracked-runtime-file check. The server behaviour below
+> describes a protocol bd does not run, and `types.NewExclusiveLock`, used in
+> the Go examples, does not exist. Treat this page as a design record, not a
 > contract.
 
 The exclusive lock protocol allows external tools to claim exclusive management of a beads database, preventing the Dolt server from interfering with their operations.

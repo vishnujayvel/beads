@@ -85,7 +85,7 @@ Follow-up automation should replace marker-only checks with generated or
 | `DOLT.md` | Keep/canonical | Canonical Dolt backend guide. |
 | `ERROR_HANDLING.md` | Keep with freshness | Pattern guide with code-linked examples; marker added. |
 | `EMBEDDING_OVER_PROXIED_SERVER.md` | Keep with freshness | Observed proxied-server surfaces an embedder reads (pid file, child argv, status JSON, optional interfaces). Descriptive, not a compatibility contract; marker tied to the dbproxy, uow, schema-gate and proxied-lifecycle sources it quotes. |
-| `EXCLUSIVE_LOCK.md` | Keep | Behaviour/design doc for lock protocol. |
+| `EXCLUSIVE_LOCK.md` | Revise | Design record for a lock protocol no bd code implements; status note added. Candidate for `staged-for-removal/`. |
 | `EXTENDING.md` | Keep | Storage-API contracts callers must honor; entry point for embedder docs. |
 | `FAQ.md` | Revise | Opening wording now describes beads as Dolt-powered; stale pre-1.0 status removed. |
 | `FEDERATION.md` | Keep/canonical | Canonical federation (peer-to-peer sync) guide; moved from root `FEDERATION-SETUP.md`, which is now a stable pointer. Absorbed the duplicate federation section previously in `DOLT.md`. |
