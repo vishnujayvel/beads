@@ -245,8 +245,16 @@ var _ storage.ChangeCursorReader = (*DoltStore)(nil)
 
 // GetChangeCursor returns the change cursor over tables.
 // Implements storage.ChangeCursorReader.
-func (s *DoltStore) GetChangeCursor(ctx context.Context, tables []string) (string, error) {
-	return versioncontrolops.ChangeCursor(ctx, s.db, tables)
+// It reads in one transaction: with auto-commit off a bare pooled read can
+// sit on a stale snapshot and never see a change.
+func (s *DoltStore) GetChangeCursor(ctx context.Context, planes ...storage.ChangePlane) (string, error) {
+	var cursor string
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var readErr error
+		cursor, readErr = versioncontrolops.ChangeCursor(ctx, tx, planes...)
+		return readErr
+	})
+	return cursor, err
 }
 
 var _ storage.HeadHasher = (*DoltStore)(nil)

@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library")
 go_library(
     name = "storagecontract",
     srcs = [
+        "change_cursor.go",
         "history_presence.go",
         "state_hasher.go",
     ],

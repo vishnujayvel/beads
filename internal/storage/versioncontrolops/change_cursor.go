@@ -8,77 +8,79 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 )
 
 // Change cursor (prototype for GH#5267, `bd watch`).
 //
 // DOLT_HASHOF_DB() (StateHash) is the wrong wake signal for a watcher: it
 // hashes the whole working root, dolt-ignored tables included, so a lease
-// heartbeat, a wisp write or an events-journal append moves it although no
-// tracked issue changed. A change cursor instead hashes only the tables a
-// watcher names, one DOLT_HASHOF_TABLE() each. Like StateHash it moves on an
-// uncommitted write and on a merge (a pull), and holds still across reads and
-// across a commit that leaves the data as it was.
+// heartbeat, an audit event or a wisp write moves it although no tracked issue
+// changed. A change cursor hashes only the tables of the planes a watcher
+// names, one DOLT_HASHOF_TABLE() each, read in the caller's transaction so
+// every hash describes one root. Like StateHash it moves on an uncommitted
+// write and on a merge (a pull), and holds still across reads and across a
+// commit that leaves the data as it was. Content-addressed hashes cannot see
+// a change undone between two reads (A to B to A), and a migration that
+// alters a watched table moves the cursor; both are acceptable for a wake
+// signal whose payload is advisory.
 
-// DurableIssueTables are the tables a default watch covers: the versioned
-// issue graph. Wisp tables are dolt-ignored and opt-in.
-var DurableIssueTables = []string{"issues", "dependencies", "labels", "comments"}
-
-// WispTables are the ephemeral-plane twins a watch can add.
-var WispTables = []string{"wisps", "wisp_dependencies", "wisp_labels", "wisp_comments"}
-
-// ErrWatchTimeout is returned by WaitForChange when its context's deadline
-// passes with no change. The CLI maps it to its own exit code so a caller can
-// tell "nothing changed" from a failure.
-var ErrWatchTimeout = errors.New("watch: no change before the deadline")
-
-const cursorVersion = "c1."
-
-// ChangeCursor reads one DOLT_HASHOF_TABLE() per table, in one statement so
-// every hash describes the same working root, and encodes them as an opaque
-// cursor. A table that does not exist hashes as "-", so a cursor still forms
-// on a store that has not created an optional table.
-func ChangeCursor(ctx context.Context, db DBConn, tables []string) (string, error) {
-	if len(tables) == 0 {
-		return "", errors.New("change cursor: no tables to watch")
+func planeTables(p storage.ChangePlane) ([]string, error) {
+	var ft sqlbuild.FilterTables
+	switch p {
+	case storage.PlaneDurable:
+		ft = sqlbuild.IssuesFilterTables
+	case storage.PlaneWisp:
+		ft = sqlbuild.WispsFilterTables
+	default:
+		return nil, fmt.Errorf("change cursor: unknown plane %q", p)
 	}
-	names := append([]string(nil), tables...)
+	return []string{ft.Main, ft.Labels, ft.Dependencies, ft.Comments}, nil
+}
+
+// ErrMalformedCursor reports a --since value that is not a change cursor, or
+// one taken from another database or branch. It is a usage error: waking on
+// it would read a typo as a change.
+var ErrMalformedCursor = errors.New("watch: not a change cursor for this workspace")
+
+const cursorVersion = "c2."
+
+// ChangeCursor reads the change cursor over planes. db should be one
+// transaction (a *sql.Tx), so the table list, the hashes and the database and
+// branch all come from the same root; on a server with auto-commit off a bare
+// pooled read can sit on a stale snapshot. A table a plane names that does not
+// exist hashes as "-".
+func ChangeCursor(ctx context.Context, db DBConn, planes ...storage.ChangePlane) (string, error) {
+	if len(planes) == 0 {
+		return "", errors.New("change cursor: no planes to watch")
+	}
+	var names []string
+	for _, p := range planes {
+		tables, err := planeTables(p)
+		if err != nil {
+			return "", err
+		}
+		names = append(names, tables...)
+	}
 	sort.Strings(names)
-	present, err := existingTables(ctx, db, names)
+	names = dedupSorted(names)
+
+	var database, branch string
+	if err := db.QueryRowContext(ctx, "SELECT DATABASE(), active_branch()").Scan(&database, &branch); err != nil {
+		return "", fmt.Errorf("change cursor: read database and branch: %w", err)
+	}
+	hashes, err := tableHashes(ctx, db, names)
 	if err != nil {
 		return "", err
 	}
-	hashes := make(map[string]string, len(names))
-	var cols []string
-	var args []any
-	var hashed []string
-	for _, name := range names {
-		if !present[name] {
-			hashes[name] = "-"
-			continue
-		}
-		cols = append(cols, "DOLT_HASHOF_TABLE(?)")
-		args = append(args, name)
-		hashed = append(hashed, name)
-	}
-	if len(cols) > 0 {
-		dest := make([]string, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range dest {
-			ptrs[i] = &dest[i]
-		}
-		//nolint:gosec // G202: cols is a list of constant placeholders
-		if err := db.QueryRowContext(ctx, "SELECT "+strings.Join(cols, ", "), args...).Scan(ptrs...); err != nil {
-			return "", fmt.Errorf("change cursor: hash tables: %w", err)
-		}
-		for i, name := range hashed {
-			hashes[name] = dest[i]
-		}
-	}
-	return encodeCursor(names, hashes), nil
+	return encodeCursor(database, branch, names, hashes), nil
 }
 
-func existingTables(ctx context.Context, db DBConn, names []string) (map[string]bool, error) {
+// tableHashes lists the tables and hashes them in one statement, so a table
+// dropped between a separate existence probe and the hash cannot fail the read.
+func tableHashes(ctx context.Context, db DBConn, names []string) (map[string]string, error) {
 	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ")
 	args := make([]any, len(names))
 	for i, n := range names {
@@ -86,115 +88,181 @@ func existingTables(ctx context.Context, db DBConn, names []string) (map[string]
 	}
 	//nolint:gosec // G202: placeholders is a run of "?"
 	rows, err := db.QueryContext(ctx,
-		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ("+placeholders+")",
-		args...)
+		"SELECT TABLE_NAME, DOLT_HASHOF_TABLE(TABLE_NAME) FROM INFORMATION_SCHEMA.TABLES "+
+			"WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ("+placeholders+")", args...)
 	if err != nil {
-		return nil, fmt.Errorf("change cursor: list tables: %w", err)
+		return nil, fmt.Errorf("change cursor: hash tables: %w", err)
 	}
 	defer rows.Close()
-	present := make(map[string]bool, len(names))
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("change cursor: list tables: %w", err)
-		}
-		present[name] = true
+	hashes := make(map[string]string, len(names))
+	for _, n := range names {
+		hashes[n] = "-"
 	}
-	return present, rows.Err()
+	for rows.Next() {
+		var name, hash string
+		if err := rows.Scan(&name, &hash); err != nil {
+			return nil, fmt.Errorf("change cursor: hash tables: %w", err)
+		}
+		hashes[strings.ToLower(name)] = hash
+	}
+	return hashes, rows.Err()
 }
 
-func encodeCursor(names []string, hashes map[string]string) string {
-	parts := make([]string, len(names))
-	for i, name := range names {
-		parts[i] = name + "=" + hashes[name]
+func dedupSorted(s []string) []string {
+	out := s[:0]
+	for i, v := range s {
+		if i == 0 || v != s[i-1] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+type decodedCursor struct {
+	database, branch string
+	hashes           map[string]string
+}
+
+func encodeCursor(database, branch string, names []string, hashes map[string]string) string {
+	parts := make([]string, 0, len(names)+2)
+	parts = append(parts, "@db="+database, "@branch="+branch)
+	for _, name := range names {
+		parts = append(parts, name+"="+hashes[name])
 	}
 	return cursorVersion + base64.RawURLEncoding.EncodeToString([]byte(strings.Join(parts, ",")))
 }
 
-func decodeCursor(cursor string) (map[string]string, bool) {
+func decodeCursor(cursor string) (decodedCursor, bool) {
 	body, ok := strings.CutPrefix(cursor, cursorVersion)
 	if !ok {
-		return nil, false
+		return decodedCursor{}, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
-		return nil, false
+		return decodedCursor{}, false
 	}
-	hashes := map[string]string{}
+	d := decodedCursor{hashes: map[string]string{}}
 	for _, part := range strings.Split(string(raw), ",") {
 		name, hash, ok := strings.Cut(part, "=")
 		if !ok || name == "" {
-			return nil, false
+			return decodedCursor{}, false
 		}
-		hashes[name] = hash
+		switch name {
+		case "@db":
+			d.database = hash
+		case "@branch":
+			d.branch = hash
+		default:
+			d.hashes[name] = hash
+		}
 	}
-	return hashes, true
+	return d, len(d.hashes) > 0
 }
 
 // ChangedTables names the tables whose hash differs between two cursors, in
-// sorted order. A cursor that does not decode, or that covers a different
-// table set, counts as every table changed: a stale or foreign cursor must
-// wake the caller at once rather than hide a change.
-func ChangedTables(since, now string) []string {
-	before, okBefore := decodeCursor(since)
-	after, okAfter := decodeCursor(now)
-	if !okAfter {
-		return nil
+// sorted order. since must be a cursor of the same database and branch,
+// else ErrMalformedCursor. A cursor over a different table set (the watcher
+// changed its planes) counts as every table changed.
+func ChangedTables(since, now string) ([]string, error) {
+	after, ok := decodeCursor(now)
+	if !ok {
+		return nil, fmt.Errorf("change cursor: current cursor does not decode: %q", now)
 	}
-	names := make([]string, 0, len(after))
-	for name := range after {
+	before, ok := decodeCursor(since)
+	if !ok || before.database != after.database || before.branch != after.branch {
+		return nil, ErrMalformedCursor
+	}
+	names := make([]string, 0, len(after.hashes))
+	for name := range after.hashes {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !okBefore || len(before) != len(after) {
-		return names
+	if len(before.hashes) != len(after.hashes) {
+		return names, nil
 	}
 	var changed []string
 	for _, name := range names {
-		if prev, ok := before[name]; !ok || prev != after[name] {
+		if prev, ok := before.hashes[name]; !ok || prev != after.hashes[name] {
 			changed = append(changed, name)
 		}
 	}
-	return changed
+	return changed, nil
+}
+
+// ErrWatchTimeout is returned by WaitForChange when its own timeout passes
+// with no change. The CLI maps it to its own exit code.
+var ErrWatchTimeout = errors.New("watch: no change before the timeout")
+
+// WatchPolicy is how WaitForChange polls. A real `bd watch` would own this in
+// cmd/bd; it lives beside the cursor in the prototype so one package tests it.
+type WatchPolicy struct {
+	// Interval is the wait between reads.
+	Interval time.Duration
+	// Timeout ends the watch with ErrWatchTimeout; 0 waits until ctx ends.
+	Timeout time.Duration
+	// MaxReadFailures is how many reads in a row may fail before the watch
+	// gives up. A poll can fail while another process holds the embedded
+	// database or a pull is applying; that must not end a long watch.
+	MaxReadFailures int
+	// After stands in for time.After in tests.
+	After func(time.Duration) <-chan time.Time
 }
 
 // WaitForChange blocks until read returns a cursor whose tables differ from
 // since, then returns that cursor and the tables that changed. An empty since
-// takes the first read as the baseline. It polls, waiting interval between
-// reads (after takes the place of time.After in tests). When ctx's deadline
-// passes first it returns since and ErrWatchTimeout; when ctx is cancelled
-// it returns ctx.Err().
+// takes the first read as the baseline. Its own timeout yields
+// ErrWatchTimeout; a deadline or cancellation from ctx yields ctx's error, so
+// a caller's deadline is never reported as "nothing changed".
 func WaitForChange(ctx context.Context, read func(context.Context) (string, error), since string,
-	interval time.Duration, after func(time.Duration) <-chan time.Time) (string, []string, error) {
+	policy WatchPolicy) (string, []string, error) {
+	after := policy.After
 	if after == nil {
 		after = time.After
 	}
+	watchCtx := ctx
+	if policy.Timeout > 0 {
+		var cancel context.CancelFunc
+		watchCtx, cancel = context.WithTimeoutCause(ctx, policy.Timeout, ErrWatchTimeout)
+		defer cancel()
+	}
+	failures := 0
 	for {
-		now, err := read(ctx)
-		if err != nil {
-			if ctxErr := watchContextError(ctx); ctxErr != nil {
-				return since, nil, ctxErr
+		now, err := read(watchCtx)
+		switch {
+		case err != nil && watchCtx.Err() != nil:
+			return since, nil, watchStopReason(ctx, watchCtx)
+		case err != nil:
+			failures++
+			if failures > policy.MaxReadFailures {
+				return since, nil, fmt.Errorf("watch: %d reads in a row failed: %w", failures, err)
 			}
-			return since, nil, err
-		}
-		if since == "" {
+		case since == "":
+			failures = 0
 			since = now
-		} else if changed := ChangedTables(since, now); len(changed) > 0 {
-			return now, changed, nil
+		default:
+			failures = 0
+			changed, err := ChangedTables(since, now)
+			if err != nil {
+				return since, nil, err
+			}
+			if len(changed) > 0 {
+				return now, changed, nil
+			}
 		}
 		select {
-		case <-ctx.Done():
-			return since, nil, watchContextError(ctx)
-		case <-after(interval):
+		case <-watchCtx.Done():
+			return since, nil, watchStopReason(ctx, watchCtx)
+		case <-after(policy.Interval):
 		}
 	}
 }
 
-func watchContextError(ctx context.Context) error {
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return ErrWatchTimeout
-	default:
-		return ctx.Err()
+func watchStopReason(parent, watchCtx context.Context) error {
+	if parent.Err() != nil {
+		return parent.Err()
 	}
+	if cause := context.Cause(watchCtx); errors.Is(cause, ErrWatchTimeout) {
+		return ErrWatchTimeout
+	}
+	return watchCtx.Err()
 }

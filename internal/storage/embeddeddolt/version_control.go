@@ -314,11 +314,11 @@ var _ storage.ChangeCursorReader = (*EmbeddedDoltStore)(nil)
 
 // GetChangeCursor returns the change cursor over tables.
 // Implements storage.ChangeCursorReader.
-func (s *EmbeddedDoltStore) GetChangeCursor(ctx context.Context, tables []string) (string, error) {
+func (s *EmbeddedDoltStore) GetChangeCursor(ctx context.Context, planes ...storage.ChangePlane) (string, error) {
 	var cursor string
-	err := s.withDBConn(ctx, func(db versioncontrolops.DBConn) error {
+	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
 		var readErr error
-		cursor, readErr = versioncontrolops.ChangeCursor(ctx, db, tables)
+		cursor, readErr = versioncontrolops.ChangeCursor(ctx, tx, planes...)
 		return readErr
 	})
 	return cursor, err

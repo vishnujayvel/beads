@@ -9,45 +9,59 @@ import (
 	"time"
 )
 
-func testCursor(hashes map[string]string) string {
+func testCursorAt(database, branch string, hashes map[string]string) string {
 	names := make([]string, 0, len(hashes))
 	for n := range hashes {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	return encodeCursor(names, hashes)
+	return encodeCursor(database, branch, names, hashes)
 }
+
+func testCursor(hashes map[string]string) string { return testCursorAt("beads", "main", hashes) }
 
 func TestChangedTables(t *testing.T) {
 	base := testCursor(map[string]string{"issues": "a", "labels": "b"})
 	cases := []struct {
-		name  string
-		since string
-		now   string
-		want  []string
+		name    string
+		since   string
+		want    []string
+		wantErr error
 	}{
-		{"same cursor", base, base, nil},
-		{"one table moved", base, testCursor(map[string]string{"issues": "a", "labels": "c"}), []string{"labels"}},
-		{"garbled since wakes on every table", "not-a-cursor", base, []string{"issues", "labels"}},
-		{"different table set wakes on every table", testCursor(map[string]string{"issues": "a"}), base, []string{"issues", "labels"}},
-		{"missing table hashes as dash", testCursor(map[string]string{"issues": "a", "labels": "-"}), base, []string{"labels"}},
+		{"same cursor", base, nil, nil},
+		{"one table moved", testCursor(map[string]string{"issues": "a", "labels": "z"}), []string{"labels"}, nil},
+		{"different table set wakes on every table", testCursor(map[string]string{"issues": "a"}), []string{"issues", "labels"}, nil},
+		{"table that was missing", testCursor(map[string]string{"issues": "a", "labels": "-"}), []string{"labels"}, nil},
+		{"typo is a usage error, not a change", "c2.not-a-cursor", nil, ErrMalformedCursor},
+		{"old cursor version is a usage error", "c1.aXNzdWVzPWE", nil, ErrMalformedCursor},
+		{"cursor from another database", testCursorAt("other", "main", map[string]string{"issues": "a", "labels": "b"}), nil, ErrMalformedCursor},
+		{"cursor from another branch", testCursorAt("beads", "feature", map[string]string{"issues": "a", "labels": "b"}), nil, ErrMalformedCursor},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ChangedTables(tc.since, tc.now); !reflect.DeepEqual(got, tc.want) {
+			got, err := ChangedTables(tc.since, base)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("ChangedTables = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-// fakeReads returns each cursor in turn, repeating the last one.
-func fakeReads(cursors ...string) func(context.Context) (string, error) {
+// fakeReads returns each result in turn, repeating the last one.
+type fakeRead struct {
+	cursor string
+	err    error
+}
+
+func fakeReads(results ...fakeRead) func(context.Context) (string, error) {
 	i := 0
 	return func(context.Context) (string, error) {
-		c := cursors[min(i, len(cursors)-1)]
+		r := results[min(i, len(results)-1)]
 		i++
-		return c, nil
+		return r.cursor, r.err
 	}
 }
 
@@ -57,48 +71,73 @@ func immediately(time.Duration) <-chan time.Time {
 	return ch
 }
 
+var (
+	cursorA = testCursor(map[string]string{"issues": "a"})
+	cursorB = testCursor(map[string]string{"issues": "b"})
+	errBusy = errors.New("database is locked")
+)
+
 func TestWaitForChangeWakesOnChange(t *testing.T) {
-	a := testCursor(map[string]string{"issues": "a"})
-	b := testCursor(map[string]string{"issues": "b"})
-	got, changed, err := WaitForChange(t.Context(), fakeReads(a, a, a, b), "", time.Second, immediately)
-	if err != nil {
-		t.Fatalf("WaitForChange: %v", err)
-	}
-	if got != b || !reflect.DeepEqual(changed, []string{"issues"}) {
-		t.Fatalf("got cursor %q changed %v, want %q [issues]", got, changed, b)
+	got, changed, err := WaitForChange(t.Context(),
+		fakeReads(fakeRead{cursor: cursorA}, fakeRead{cursor: cursorA}, fakeRead{cursor: cursorB}), "",
+		WatchPolicy{Interval: time.Second, After: immediately})
+	if err != nil || got != cursorB || !reflect.DeepEqual(changed, []string{"issues"}) {
+		t.Fatalf("got %q %v %v, want %q [issues] nil", got, changed, err, cursorB)
 	}
 }
 
 // TestWaitForChangeSinceClosesTheArmRace pins --since: a change that landed
-// between the caller's last read and arming the watch wakes it at once.
+// between the caller's read and arming the watch wakes it on the first read.
 func TestWaitForChangeSinceClosesTheArmRace(t *testing.T) {
-	a := testCursor(map[string]string{"issues": "a"})
-	b := testCursor(map[string]string{"issues": "b"})
 	reads := 0
-	read := func(context.Context) (string, error) { reads++; return b, nil }
-	got, _, err := WaitForChange(t.Context(), read, a, time.Hour, immediately)
-	if err != nil || got != b || reads != 1 {
-		t.Fatalf("got %q after %d reads (err %v), want %q after 1 read", got, reads, err, b)
+	read := func(context.Context) (string, error) { reads++; return cursorB, nil }
+	got, _, err := WaitForChange(t.Context(), read, cursorA, WatchPolicy{Interval: time.Hour, After: immediately})
+	if err != nil || got != cursorB || reads != 1 {
+		t.Fatalf("got %q after %d reads (err %v), want %q after 1 read", got, reads, err, cursorB)
 	}
 }
 
-func TestWaitForChangeTimesOut(t *testing.T) {
-	a := testCursor(map[string]string{"issues": "a"})
+func TestWaitForChangeRejectsAMalformedSince(t *testing.T) {
+	_, _, err := WaitForChange(t.Context(), fakeReads(fakeRead{cursor: cursorA}), "c2.typo",
+		WatchPolicy{Interval: time.Millisecond, After: immediately})
+	if !errors.Is(err, ErrMalformedCursor) {
+		t.Fatalf("err = %v, want ErrMalformedCursor", err)
+	}
+}
+
+func TestWaitForChangeTimesOutOnItsOwnTimeout(t *testing.T) {
+	got, changed, err := WaitForChange(t.Context(), fakeReads(fakeRead{cursor: cursorA}), "",
+		WatchPolicy{Interval: time.Millisecond, Timeout: 20 * time.Millisecond})
+	if !errors.Is(err, ErrWatchTimeout) || got != cursorA || changed != nil {
+		t.Fatalf("got %q %v %v, want the unchanged cursor and ErrWatchTimeout", got, changed, err)
+	}
+}
+
+// TestWaitForChangeParentDeadlineIsNotATimeout pins that only the watch's own
+// timeout reads as "nothing changed" (exit 2); a caller's deadline does not.
+func TestWaitForChangeParentDeadlineIsNotATimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	got, changed, err := WaitForChange(ctx, fakeReads(a), "", time.Millisecond, nil)
-	if !errors.Is(err, ErrWatchTimeout) {
-		t.Fatalf("err = %v, want ErrWatchTimeout", err)
-	}
-	if got != a || changed != nil {
-		t.Fatalf("a timeout returns the unchanged cursor; got %q %v", got, changed)
+	_, _, err := WaitForChange(ctx, fakeReads(fakeRead{cursor: cursorA}), "",
+		WatchPolicy{Interval: time.Millisecond, Timeout: time.Hour})
+	if errors.Is(err, ErrWatchTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the parent's DeadlineExceeded", err)
 	}
 }
 
-func TestWaitForChangeReturnsReadError(t *testing.T) {
-	boom := errors.New("boom")
-	read := func(context.Context) (string, error) { return "", boom }
-	if _, _, err := WaitForChange(t.Context(), read, "", time.Millisecond, immediately); !errors.Is(err, boom) {
-		t.Fatalf("err = %v, want boom", err)
+func TestWaitForChangeRidesOutTransientReadFailures(t *testing.T) {
+	got, _, err := WaitForChange(t.Context(),
+		fakeReads(fakeRead{cursor: cursorA}, fakeRead{err: errBusy}, fakeRead{err: errBusy}, fakeRead{cursor: cursorB}), "",
+		WatchPolicy{Interval: time.Millisecond, MaxReadFailures: 3, After: immediately})
+	if err != nil || got != cursorB {
+		t.Fatalf("got %q %v, want %q after two failed polls", got, err, cursorB)
+	}
+}
+
+func TestWaitForChangeGivesUpAfterTooManyFailures(t *testing.T) {
+	_, _, err := WaitForChange(t.Context(), fakeReads(fakeRead{cursor: cursorA}, fakeRead{err: errBusy}), "",
+		WatchPolicy{Interval: time.Millisecond, MaxReadFailures: 2, After: immediately})
+	if !errors.Is(err, errBusy) {
+		t.Fatalf("err = %v, want the read error after the failure budget", err)
 	}
 }

@@ -907,13 +907,23 @@ type StateHasher interface {
 	GetStateHash(ctx context.Context) (string, error)
 }
 
-// ChangeCursorReader returns an opaque cursor over the named tables (see
-// versioncontrolops.ChangeCursor). Unlike StateHasher it ignores every table
-// it is not given, so dolt-ignored churn (lease heartbeats, wisps, the events
-// journal) does not move it. `bd watch` compares two cursors to decide whether
-// to wake. Callers type-assert.
+// ChangePlane names a set of issue-graph tables a change cursor covers.
+type ChangePlane string
+
+const (
+	// PlaneDurable is the versioned issue graph.
+	PlaneDurable ChangePlane = "durable"
+	// PlaneWisp is the dolt-ignored ephemeral graph.
+	PlaneWisp ChangePlane = "wisp"
+)
+
+// ChangeCursorReader returns an opaque cursor over the tables of planes (see
+// versioncontrolops.ChangeCursor). Unlike StateHasher it ignores every other
+// table, so dolt-ignored churn (lease heartbeats, audit events, the events
+// journal, wisps unless asked for) does not move it. `bd watch` compares two
+// cursors to decide whether to wake. Callers type-assert.
 type ChangeCursorReader interface {
-	GetChangeCursor(ctx context.Context, tables []string) (string, error)
+	GetChangeCursor(ctx context.Context, planes ...ChangePlane) (string, error)
 }
 
 // HeadHasher reads the hash of the HEAD commit and of the root value it
