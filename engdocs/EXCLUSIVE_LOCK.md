@@ -2,8 +2,10 @@
 
 > **Status: not implemented in this tree.** No bd code reads or honours
 > `.beads/.exclusive-lock`. bd only names it as a runtime file: in the
-> `.beads/.gitignore` template that `bd init` and `bd doctor --fix` write, and
-> in `bd doctor`'s tracked-runtime-file check. The server behaviour below
+> `.beads/.gitignore` template (`cmd/bd/doctor/gitignore.go`) that bd writes
+> when that file is missing (`bd init`, `bd bootstrap`, `bd connect`,
+> `bd doctor --fix`), and in `bd doctor`'s tracked-runtime-file check
+> (`cmd/bd/doctor/tracked_runtime.go`). The server behaviour below
 > describes a protocol bd does not run, and `types.NewExclusiveLock`, used in
 > the Go examples, does not exist. Treat this page as a design record, not a
 > contract.
