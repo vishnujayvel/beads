@@ -13,14 +13,9 @@ import (
 	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/githooksenv"
 	"github.com/steveyegge/beads/internal/gittraceenv"
-	"github.com/steveyegge/beads/internal/lockfile"
 	"github.com/steveyegge/beads/internal/remotecache"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 )
-
-// staleLockAge is the maximum age of a lock file before it's considered stale.
-// Bootstrap operations should complete well within this window.
-const staleLockAge = 5 * time.Minute
 
 // BootstrapFromRemote clones a Dolt database from a remote URL.
 // This is used when no local .beads/dolt/ exists but config.yaml has
@@ -223,76 +218,4 @@ func doltExists(doltPath string) bool {
 		}
 	}
 	return false
-}
-
-// schemaReady checks if the Dolt database has the required schema
-// This is a simple check based on the existence of expected files.
-// We avoid opening a connection here since the caller will do that.
-func schemaReady(_ context.Context, doltPath string, dbName string) bool {
-	if dbName == "" {
-		dbName = configfile.DefaultDoltDatabase
-	}
-	// The embedded Dolt driver stores databases in subdirectories.
-	// Check for the expected database name's config.json which indicates
-	// the database was initialized.
-	configPath := filepath.Join(doltPath, dbName, ".dolt", "config.json")
-	_, err := os.Stat(configPath)
-	return err == nil
-}
-
-// acquireBootstrapLock acquires an exclusive lock for bootstrap operations.
-// Uses non-blocking flock with polling to respect the timeout deadline.
-// Detects and cleans up stale lock files from crashed processes.
-func acquireBootstrapLock(lockPath string, timeout time.Duration) (*os.File, error) {
-	// Check for stale lock file before attempting to acquire.
-	// If the lock file is very old, the holding process likely crashed
-	// without cleanup. Remove it so we can proceed.
-	if info, err := os.Stat(lockPath); err == nil {
-		age := time.Since(info.ModTime())
-		if age > staleLockAge {
-			fmt.Fprintf(os.Stderr, "Bootstrap: removing stale lock file (age: %s)\n", age.Round(time.Second))
-			_ = os.Remove(lockPath) // Best effort cleanup of lock file
-		}
-	}
-
-	// Create lock file
-	// #nosec G304 - controlled path
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create lock file: %w", err)
-	}
-
-	// Try to acquire lock with non-blocking flock and polling.
-	deadline := time.Now().Add(timeout)
-	for {
-		err := lockfile.FlockExclusiveNonBlocking(f)
-		if err == nil {
-			// Lock acquired - update modification time for stale detection
-			return f, nil
-		}
-
-		if !lockfile.IsLocked(err) {
-			// Unexpected error (not contention)
-			_ = f.Close() // Best effort cleanup on error path
-			return nil, fmt.Errorf("failed to acquire bootstrap lock: %w", err)
-		}
-
-		if time.Now().After(deadline) {
-			_ = f.Close() // Best effort cleanup on error path
-			return nil, fmt.Errorf("timeout after %s waiting for bootstrap lock (another bootstrap may be running)", timeout)
-		}
-
-		// Wait briefly before retrying
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// releaseBootstrapLock releases the bootstrap lock and removes the lock file
-func releaseBootstrapLock(f *os.File, lockPath string) {
-	if f != nil {
-		_ = lockfile.FlockUnlock(f) // Best effort: unlock may fail if fd is bad
-		_ = f.Close()               // Best effort cleanup
-	}
-	// Clean up lock file
-	_ = os.Remove(lockPath) // Best effort cleanup of lock file
 }

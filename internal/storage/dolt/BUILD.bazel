@@ -91,7 +91,6 @@ go_library(
         "//internal/execenv",
         "//internal/githooksenv",
         "//internal/gittraceenv",
-        "//internal/lockfile",
         "//internal/memoryapi",
         "//internal/remedy",
         "//internal/remotecache",
