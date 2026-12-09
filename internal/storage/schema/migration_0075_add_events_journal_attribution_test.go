@@ -27,7 +27,7 @@ func TestLatestIgnoredVersionIncludesMigration0032(t *testing.T) {
 // add the same nullable JSON column, so a fresh clone and an upgraded
 // workspace converge on one journal shape.
 func TestMigration0075TwinsAddTheSameColumn(t *testing.T) {
-	const ddl = "ALTER TABLE bd_events_journal ADD COLUMN attribution JSON NULL"
+	const ddl = "ALTER TABLE bd_events_journal ADD COLUMN write_context LONGTEXT NULL"
 	for _, f := range []struct {
 		src  migrationSource
 		name string

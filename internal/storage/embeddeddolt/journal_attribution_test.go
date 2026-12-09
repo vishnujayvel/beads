@@ -29,7 +29,7 @@ func readJournalAttribution(t *testing.T, env *testEnv) []journalAttributionRow 
 	}
 	defer cleanup()
 	rows, err := db.QueryContext(ctx,
-		"SELECT op, issue_id, actor, CAST(attribution AS CHAR) FROM bd_events_journal ORDER BY seq ASC")
+		"SELECT op, issue_id, actor, write_context FROM bd_events_journal ORDER BY seq ASC")
 	if err != nil {
 		t.Fatalf("query journal: %v", err)
 	}

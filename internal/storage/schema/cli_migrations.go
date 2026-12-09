@@ -196,7 +196,7 @@ func cliCompatibleMigrationSQL(name, sqlText string) string {
 		return cliMigration0073AddArrivalSeq
 	case "0075_add_events_journal_attribution.up.sql":
 		// Direct DDL for the same reason as 0066: bd_events_journal is always
-		// present on a fresh bundle and never carries attribution yet, and
+		// present on a fresh bundle and never carries write_context yet, and
 		// the 2.2.x CLI no-ops a prepared ADD COLUMN.
 		return cliMigration0075AddEventsJournalAttribution
 	default:
@@ -289,7 +289,7 @@ const cliMigration0060AddStorageClass = `ALTER TABLE issues ADD COLUMN storage_c
 ALTER TABLE wisps ADD COLUMN storage_class VARCHAR(16);`
 
 const cliMigration0065WidenWispCommentsText = `ALTER TABLE wisp_comments MODIFY COLUMN text LONGTEXT NOT NULL;`
-const cliMigration0075AddEventsJournalAttribution = `ALTER TABLE bd_events_journal ADD COLUMN attribution JSON NULL;`
+const cliMigration0075AddEventsJournalAttribution = `ALTER TABLE bd_events_journal ADD COLUMN write_context LONGTEXT NULL;`
 
 const cliMigration0066AddEventsJournalActor = `ALTER TABLE bd_events_journal ADD COLUMN actor VARCHAR(255) NOT NULL DEFAULT '';`
 

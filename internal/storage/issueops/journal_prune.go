@@ -274,8 +274,8 @@ func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([
 	if shape.HasCommentJSON {
 		columns = append(columns, "comment_json")
 	}
-	if shape.HasAttribution {
-		columns = append(columns, "CAST(attribution AS CHAR)")
+	if shape.HasWriteContext {
+		columns = append(columns, "write_context")
 	}
 	//nolint:gosec // columns is built entirely from the fixed name literals above, never from caller input.
 	q := "SELECT " + strings.Join(columns, ", ") + " FROM bd_events_journal WHERE seq > ? ORDER BY seq ASC"
@@ -311,7 +311,7 @@ func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([
 		if shape.HasCommentJSON {
 			dest = append(dest, &commentJS)
 		}
-		if shape.HasAttribution {
+		if shape.HasWriteContext {
 			dest = append(dest, &attrJS)
 		}
 		if err := rows.Scan(dest...); err != nil {
@@ -322,7 +322,7 @@ func readEventsRowsInTx(ctx context.Context, tx DBTX, since int64, limit int) ([
 		r.IssueJSON = issueJS.String
 		r.DepJSON = depJS.String
 		r.CommentJSON = commentJS.String
-		r.Attribution = attrJS.String
+		r.WriteContext = attrJS.String
 		out = append(out, r)
 	}
 	return out, rows.Err()

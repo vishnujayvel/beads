@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -325,7 +326,7 @@ func TestServerModeReadRefusesASchemaItsReadsCannotQuery(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("bd %v succeeded on a schema its reads cannot query\nstdout:\n%s\nstderr:\n%s", args, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "schema version mismatch: database is at v72, binary expects v74") ||
+		if !strings.Contains(stderr, fmt.Sprintf("schema version mismatch: database is at v72, binary expects v%d", schema.LatestVersion())) ||
 			!strings.Contains(stderr, "bd migrate schema") {
 			t.Errorf("bd %v refusal does not name the behind schema and its remedy:\n%s", args, stderr)
 		}

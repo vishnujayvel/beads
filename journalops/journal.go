@@ -36,9 +36,10 @@ type Row struct {
 	IssueJSON   string
 	DepJSON     string
 	CommentJSON string
-	// Attribution is the row's attribution document as JSON ("" when the
-	// writer supplied none): how the write was made, never who owns it.
-	Attribution string
+	// WriteContext is how the row's write was made, as a JSON object
+	// (via, actor_source), or "" when the writer supplied none. It never
+	// names an owner: Actor does.
+	WriteContext string
 }
 
 // Page is one journal read that also reports how far behind the caller is: the

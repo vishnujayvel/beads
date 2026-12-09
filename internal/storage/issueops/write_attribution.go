@@ -18,6 +18,12 @@ type WriteAttribution struct {
 	ActorSource string `json:"actor_source,omitempty"`
 }
 
+// maxViaLen caps Via: it is a tool name, never free text.
+const maxViaLen = 64
+
+// IsZero reports whether a records nothing.
+func (a WriteAttribution) IsZero() bool { return a == WriteAttribution{} }
+
 type writeAttributionKey struct{}
 
 // WithWriteAttribution returns ctx carrying a for every journaled write made
@@ -33,12 +39,15 @@ func WriteAttributionFrom(ctx context.Context) (WriteAttribution, bool) {
 	return a, ok
 }
 
-// writeAttributionJSON is the journal column value for ctx: nil (SQL NULL)
+// writeAttributionJSON is the write_context column value for ctx: nil (SQL NULL)
 // when ctx carries no attribution or an empty one.
 func writeAttributionJSON(ctx context.Context) (any, error) {
 	a, ok := WriteAttributionFrom(ctx)
-	if !ok || a == (WriteAttribution{}) {
+	if !ok || a.IsZero() {
 		return nil, nil
+	}
+	if len(a.Via) > maxViaLen {
+		a.Via = a.Via[:maxViaLen]
 	}
 	b, err := json.Marshal(a)
 	if err != nil {

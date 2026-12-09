@@ -512,7 +512,7 @@ func insertEventRow(ctx context.Context, tx DBTX, op EventOp, issueID string, is
 
 	attribution, err := writeAttributionJSON(ctx)
 	if err != nil {
-		return fmt.Errorf("journal: marshal attribution for %s: %w", issueID, err)
+		return fmt.Errorf("journal: marshal write context for %s: %w", issueID, err)
 	}
 
 	shape := journalShapeFor(tx)
@@ -593,8 +593,8 @@ func journalInsert(shape *JournalShape, seq int64, op EventOp, issueID, actor st
 	if shape.HasCommentJSON {
 		optionalValues = append(optionalValues, optionalJournalValue{"comment_json", commentJSON})
 	}
-	if shape.HasAttribution {
-		optionalValues = append(optionalValues, optionalJournalValue{"attribution", attribution})
+	if shape.HasWriteContext && attribution != nil {
+		optionalValues = append(optionalValues, optionalJournalValue{"write_context", attribution})
 	}
 	columns := make([]string, 0, 4+len(optionalValues))
 	columns = append(columns, "seq", "ts", "op", "issue_id")
