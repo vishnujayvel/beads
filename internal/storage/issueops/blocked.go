@@ -23,14 +23,15 @@ func optionalBlockedTable(table string) bool {
 func loadBlockingDepsForIssueIDsInTx(ctx context.Context, tx DBTX, depTables []string, issueIDs []string) ([]blockingDepRecord, error) {
 	var deps []blockingDepRecord
 	for _, depTable := range depTables {
-		//nolint:gosec // G201: depTable is a hardcoded constant.
-		query := fmt.Sprintf(`
-			SELECT issue_id, %s AS depends_on_id, type, metadata FROM %s
-			WHERE issue_id = ?
-			  AND (type = 'blocks' OR type = 'waits-for' OR type = 'conditional-blocks')
-		`, DepTargetExpr, depTable)
-		for _, id := range issueIDs {
-			rows, err := tx.QueryContext(ctx, query, id)
+		for start := 0; start < len(issueIDs); start += queryBatchSize {
+			end := min(start+queryBatchSize, len(issueIDs))
+			placeholders, args := buildSQLInClause(issueIDs[start:end])
+			//nolint:gosec // G201: depTable is a hardcoded constant; placeholders are literal ?s.
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT issue_id, %s AS depends_on_id, type, metadata FROM %s
+				WHERE issue_id IN (%s)
+				  AND (type = 'blocks' OR type = 'waits-for' OR type = 'conditional-blocks')
+			`, DepTargetExpr, depTable, placeholders), args...)
 			if err != nil {
 				if optionalBlockedTable(depTable) && isTableNotExistError(err) {
 					break
@@ -57,14 +58,15 @@ func loadBlockingDepsForIssueIDsInTx(ctx context.Context, tx DBTX, depTables []s
 func loadParentIDsForChildrenInTx(ctx context.Context, tx DBTX, depTables []string, childIDs []string) (map[string]string, error) {
 	childParents := make(map[string]string)
 	for _, depTable := range depTables {
-		//nolint:gosec // G201: depTable is a hardcoded constant.
-		query := fmt.Sprintf(`
-			SELECT issue_id, %s AS depends_on_id FROM %s
-			WHERE issue_id = ?
-			  AND type = 'parent-child'
-		`, DepTargetExpr, depTable)
-		for _, id := range childIDs {
-			rows, err := tx.QueryContext(ctx, query, id)
+		for start := 0; start < len(childIDs); start += queryBatchSize {
+			end := min(start+queryBatchSize, len(childIDs))
+			placeholders, args := buildSQLInClause(childIDs[start:end])
+			//nolint:gosec // G201: depTable is a hardcoded constant; placeholders are literal ?s.
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT issue_id, %s AS depends_on_id FROM %s
+				WHERE issue_id IN (%s)
+				  AND type = 'parent-child'
+			`, DepTargetExpr, depTable, placeholders), args...)
 			if err != nil {
 				if optionalBlockedTable(depTable) && isTableNotExistError(err) {
 					break
@@ -290,11 +292,12 @@ func GetBlockedIssuesInTx(ctx context.Context, tx DBTX, filter types.WorkFilter)
 	}
 	if len(inheritedIDs) > 0 {
 		parentMap, err := loadParentIDsForChildrenInTx(ctx, tx, []string{"dependencies", "wisp_dependencies"}, inheritedIDs)
-		if err == nil {
-			for childID, parentID := range parentMap {
-				if _, alreadyHas := blockerMap[childID]; !alreadyHas {
-					blockerMap[childID] = []string{parentID}
-				}
+		if err != nil {
+			return nil, fmt.Errorf("get inherited blockers: %w", err)
+		}
+		for childID, parentID := range parentMap {
+			if _, alreadyHas := blockerMap[childID]; !alreadyHas {
+				blockerMap[childID] = []string{parentID}
 			}
 		}
 	}
