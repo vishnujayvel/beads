@@ -62,7 +62,7 @@ func TestProtocol_BlockedParentFilterIsTransitive(t *testing.T) {
 	epic := w.create("--title", "Program epic", "--type", "epic")
 	other := w.create("--title", "Other epic", "--type", "epic")
 	child := w.create("--title", "Work package", "--type", "task", "--parent", epic)
-	// Control: a dotted id under the epic.
+	// Control: a dotted grandchild, also linked by parent-child edges.
 	dottedGrandchild := w.create("--title", "Unit under the work package", "--type", "task", "--parent", child)
 	// Regression: reached only through an explicit parent-child edge, so its
 	// id does not start with the epic's.
