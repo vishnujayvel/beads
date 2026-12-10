@@ -538,7 +538,7 @@ func TestInstallClaudeUsesPrimeForClaudeHooks(t *testing.T) {
 	}
 }
 
-func TestClaudeSettingsUsesRemovedSyncCommand(t *testing.T) {
+func TestClaudeSettingsRunsBdSync(t *testing.T) {
 	tests := []struct {
 		name string
 		raw  string
@@ -548,20 +548,23 @@ func TestClaudeSettingsUsesRemovedSyncCommand(t *testing.T) {
 		{"bd prime only", `{"hooks":{"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"bd prime"}]}]}}`, false},
 		{"bd sync hook", `{"hooks":{"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"bd sync"}]}]}}`, true},
 		{"bd sync with suffix", `{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"bd sync --flush-only"}]}]}}`, true},
+		{"chained bd sync", `{"hooks":{"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"bd prime && bd sync"}]}]}}`, true},
+		{"bd backup sync", `{"hooks":{"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"bd backup sync"}]}]}}`, false},
+		{"bd federation sync", `{"hooks":{"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"bd federation sync"}]}]}}`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := claudeSettingsUsesRemovedSyncCommand([]byte(tt.raw)); got != tt.want {
-				t.Fatalf("claudeSettingsUsesRemovedSyncCommand() = %v, want %v", got, tt.want)
+			if got := claudeSettingsRunsBdSync([]byte(tt.raw)); got != tt.want {
+				t.Fatalf("claudeSettingsRunsBdSync() = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-// TestCheckClaudeWarnsOfRemovedSyncHooks pins the settings files --check
-// warns about when a hook runs the removed bd sync: each file Claude Code
+// TestCheckClaudeWarnsOfBdSyncHooks pins the settings files --check
+// warns about when a hook runs bd sync: each file Claude Code
 // loads hooks from here, the repository root's local settings included.
-func TestCheckClaudeWarnsOfRemovedSyncHooks(t *testing.T) {
+func TestCheckClaudeWarnsOfBdSyncHooks(t *testing.T) {
 	cases := []struct {
 		name string
 		path func(claudeEnv) string
@@ -580,7 +583,7 @@ func TestCheckClaudeWarnsOfRemovedSyncHooks(t *testing.T) {
 			writeSettings(t, tc.path(env), map[string]interface{}{"hooks": hooks})
 
 			_ = checkClaude(env)
-			want := "Warning: " + tc.path(env) + " contains a hook using removed \"bd sync\""
+			want := "Warning: " + tc.path(env) + " has a hook running \"bd sync\", which now runs a Dolt pull/push"
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("want %q, got:\n%s", want, stderr.String())
 			}

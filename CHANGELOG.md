@@ -1622,6 +1622,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd setup claude --check` no longer calls `bd sync` a removed command.**
+  A Claude Code hook running `bd sync` drew the warning `contains a hook using
+  removed "bd sync"`, which told the user to run `bd setup claude`, but that
+  never removes such a hook, and `bd sync` is a real command again (the
+  federation loop: pull, conflict check, `is_blocked` repair, push). The
+  warning now says the hook runs a Dolt pull/push instead of exporting JSONL,
+  that JSONL-era flags such as `--flush-only` fail, and to remove the hook
+  unless that is wanted.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
@@ -4530,7 +4539,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which Claude Code loads there, unless the project's `.claude/settings.json`
   already has one, and keeps a hook in the current directory's own
   `.claude/settings.local.json`. `--remove` removes the hook from the root's
-  file too, and `--check` warns about a removed `bd sync` hook in that file
+  file too, and `--check` warns about a `bd sync` hook in that file
   as well. When an install or `--remove` cannot rewrite a
   `.claude/settings.local.json` it takes a `bd prime` hook out of, such as a
   symlinked one, it warns and names the file. `bd setup claude` and `--check`

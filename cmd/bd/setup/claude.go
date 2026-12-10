@@ -654,9 +654,8 @@ func installClaude(env claudeEnv, global bool, stealth bool) error {
 	return nil
 }
 
-// claudeSettingsUsesRemovedSyncCommand reports whether any hook command references
-// bd sync (removed as a real command; GH#3546).
-func claudeSettingsUsesRemovedSyncCommand(data []byte) bool {
+// claudeSettingsRunsBdSync reports whether any hook command runs bd sync.
+func claudeSettingsRunsBdSync(data []byte) bool {
 	var settings map[string]interface{}
 	if err := json.Unmarshal(data, &settings); err != nil {
 		return false
@@ -694,19 +693,19 @@ func claudeSettingsUsesRemovedSyncCommand(data []byte) bool {
 	return false
 }
 
-// warnIfClaudeHooksUseRemovedSync warns about each settings file Claude Code
+// warnIfClaudeHooksRunBdSync warns about each settings file Claude Code
 // loads hooks from here, the project's (claudeProjectHookPaths) and the
-// global one, that has a hook running the removed bd sync.
-func warnIfClaudeHooksUseRemovedSync(env claudeEnv) {
+// global one, that has a hook running bd sync.
+func warnIfClaudeHooksRunBdSync(env claudeEnv) {
 	for _, p := range append(claudeProjectHookPaths(env), globalSettingsPath(env.homeDir)) {
 		data, err := env.readFile(p)
 		if err != nil {
 			continue
 		}
-		if !claudeSettingsUsesRemovedSyncCommand(data) {
+		if !claudeSettingsRunsBdSync(data) {
 			continue
 		}
-		_, _ = fmt.Fprintf(env.stderr, "Warning: %s contains a hook using removed \"bd sync\". Run bd setup claude to refresh hooks (bd prime / bd dolt push), or edit settings manually.\n", p)
+		_, _ = fmt.Fprintf(env.stderr, "Warning: %s has a hook running \"bd sync\", which now runs a Dolt pull/push instead of exporting JSONL (JSONL-era flags such as --flush-only fail). Remove the hook unless you want that.\n", p)
 	}
 }
 
@@ -719,7 +718,7 @@ func CheckClaude() error {
 }
 
 func checkClaude(env claudeEnv) error {
-	warnIfClaudeHooksUseRemovedSync(env)
+	warnIfClaudeHooksRunBdSync(env)
 
 	projectSettings := projectSettingsPath(env.projectDir)
 	globalSettings := globalSettingsPath(env.homeDir)
