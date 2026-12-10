@@ -370,6 +370,7 @@ func (s *DoltServer) Start(ctx context.Context) error {
 	s.configRaw = raw
 	s.config = cfg
 	s.launchConfigPath = s.launchSnapshotPath()
+	s.sweepStaleTmp(time.Now())
 	err = s.startWithPortRecovery(ctx, lock)
 	if err != nil {
 		cleanupLock, lockErr := util.TryLock(filepath.Join(s.rootDir, LockFileName))

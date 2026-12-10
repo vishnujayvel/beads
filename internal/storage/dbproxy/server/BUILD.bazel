@@ -7,6 +7,7 @@ go_library(
         "external_dolt_server.go",
         "server.go",
         "testserver.go",
+        "tmpsweep.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/storage/dbproxy/server",
     visibility = ["//:__subpackages__"],
@@ -37,6 +38,7 @@ go_test(
         "external_dolt_server_test.go",
         "testmain_test.go",
         "testserver_test.go",
+        "tmpsweep_test.go",
     ],
     embed = [":server"],
     deps = [
