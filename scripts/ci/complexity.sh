@@ -120,15 +120,17 @@ fi
 
 echo
 echo "Changed functions relative to $BASE_REF (advisory; file-level scope)"
-if git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
-    git diff --name-only "$BASE_REF"...HEAD -- '*.go' | awk '!/_test\.go$/ && !/\.gen\.go$/ && !/generated/ && (index($0, "/") == 0 || $0 ~ /^(cmd|internal|backend|beadserrors|format|issueops|journalops|memoryops|schema|plugins|integrations|release-gates)\//) && $0 !~ /^backend\/conformance\//' >"$changed"
+if ! git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
+    echo "(base ref $BASE_REF unavailable; full report above)"
+elif ! merge_base="$(git merge-base "$BASE_REF" HEAD 2>/dev/null)"; then
+    echo "(no merge base between $BASE_REF and HEAD; full report above)"
+else
+    git diff --name-only "$merge_base" HEAD -- '*.go' | awk '!/_test\.go$/ && !/\.gen\.go$/ && !/generated/ && (index($0, "/") == 0 || $0 ~ /^(cmd|internal|backend|beadserrors|format|issueops|journalops|memoryops|schema|plugins|integrations|release-gates)\//) && $0 !~ /^backend\/conformance\//' >"$changed"
     if [[ -s "$changed" ]]; then
         awk -v top="$TOP" 'FILENAME == ARGV[1] { files[$0] = 1; next } { file = $4; sub(/:[0-9]+:[0-9]+$/, "", file); if (file in files && ++n <= top) print }' "$changed" "$filtered"
     else
         echo "(no shipped Go files changed)"
     fi
-else
-    echo "(base ref $BASE_REF unavailable; full report above)"
 fi
 
 if [[ ! -f "$BASELINE" ]]; then

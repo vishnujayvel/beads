@@ -120,6 +120,67 @@ func TestComplexityScriptDiffReportsCrossingAndTrueDeletionOnly(t *testing.T) {
 	}
 }
 
+// TestComplexityScriptReportSurvivesBaseRefWithoutMergeBase pins that report
+// and check still reach the baseline comparison when COMPLEXITY_BASE_REF
+// shares no history with HEAD, as in a shallow clone.
+func TestComplexityScriptReportSurvivesBaseRefWithoutMergeBase(t *testing.T) {
+	repo := complexityGitFixture(t)
+	// A parentless commit: a ref with no history in common with HEAD.
+	rootCmd := exec.Command("git", "-c", "user.name=beads-test", "-c", "user.email=test@beads.local",
+		"commit-tree", "HEAD^{tree}", "-m", "unrelated root")
+	rootCmd.Dir = repo
+	var rootErr strings.Builder
+	rootCmd.Stderr = &rootErr
+	root, err := rootCmd.Output()
+	if err != nil {
+		t.Fatalf("git commit-tree: %v\n%s", err, rootErr.String())
+	}
+	branchCmd := exec.Command("git", "branch", "unrelated", strings.TrimSpace(string(root)))
+	branchCmd.Dir = repo
+	if out, err := branchCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git branch: %v\n%s", err, out)
+	}
+	fake := filepath.Join(t.TempDir(), "fake-gocyclo")
+	writeExecutable(t, fake, "#!/bin/sh\nprintf '%s\\n' '31 main Keep cmd/cross.go:1:1'")
+	baseline := filepath.Join(t.TempDir(), "baseline.txt")
+	if err := os.WriteFile(baseline, []byte("30 main Keep cmd/cross.go:1:1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"report", "check"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command("bash", filepath.Join(repo, "scripts/ci/complexity.sh"), mode)
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(),
+				"COMPLEXITY_TOOL="+fake,
+				"COMPLEXITY_BASELINE="+baseline,
+				"COMPLEXITY_BASE_REF=unrelated",
+				"COMPLEXITY_THRESHOLD=30",
+			)
+			data, err := cmd.CombinedOutput()
+			out := string(data)
+			if !strings.Contains(out, "no merge base between unrelated and HEAD") {
+				t.Fatalf("%s did not explain the missing merge base (err %v):\n%s", mode, err, out)
+			}
+			if !strings.Contains(out, "regressed: 31 main Keep") {
+				t.Fatalf("%s stopped before the baseline comparison (err %v):\n%s", mode, err, out)
+			}
+			wantCode := 0
+			if mode == "check" {
+				wantCode = 1 // the regression, not the missing merge base
+			}
+			code := 0
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				code = exitErr.ExitCode()
+			} else if err != nil {
+				t.Fatalf("%s: %v", mode, err)
+			}
+			if code != wantCode {
+				t.Fatalf("%s exit code = %d, want %d:\n%s", mode, code, wantCode, out)
+			}
+		})
+	}
+}
+
 func TestComplexityScriptFailsClearlyWhenToolMissing(t *testing.T) {
 	baseline := filepath.Join(t.TempDir(), "baseline.txt")
 	out, err := runComplexityScript(t, sourceRepoRoot(t), filepath.Join(t.TempDir(), "missing-gocyclo"), baseline, "report")

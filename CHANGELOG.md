@@ -1622,6 +1622,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`scripts/ci/complexity.sh report` and `check` no longer abort in a
+  shallow clone.** When `COMPLEXITY_BASE_REF` (default `origin/main`) shared
+  no merge base with `HEAD`, `make ci-complexity` and
+  `make ci-complexity-check` exited 128 before the baseline comparison. They
+  now say there is no merge base and compare against the baseline as usual.
+  CI's advisory report uses `diff` mode on a full clone and was not affected.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
