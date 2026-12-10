@@ -189,6 +189,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A project can turn usage metrics off for everyone who runs bd in it.**
+  `metrics.disabled: true` in a workspace's `.beads/config.yaml` (or
+  `config.local.yaml`) keeps metrics off for every run there, whatever the
+  user's config or `BD_DISABLE_METRICS` says. The setting can only turn
+  metrics off: `false` or no value leaves the choice to each user, and a
+  project still cannot turn metrics on or change the endpoint. `bd metrics`
+  says when a project keeps them off. (#8622)
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):
