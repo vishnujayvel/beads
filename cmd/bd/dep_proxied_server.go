@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/remedy"
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -161,12 +164,13 @@ func proxiedLookupTitle(ctx context.Context, uw uow.UnitOfWork, id string) strin
 }
 
 // proxiedDepTargetMiss asks, once a proxied write has stored an edge, the
-// question the direct route asks before its write: does the target exist?
-// The proxied writers resolve no IDs, and the server files a target whose
-// prefix differs from its source's under depends_on_external without looking
-// it up (IsExternalDepTarget in internal/storage/issueops, the rule the
-// domain repository classifies by), so a typo is stored there with a success
-// line (GH#6556).
+// question the direct route asks before its write: does the target exist? The
+// proxied writers keep a cross-prefix target that does not resolve as typed
+// (proxiedDepTarget), and the server files a target whose prefix differs from
+// its source's under depends_on_external without looking it up
+// (IsExternalDepTarget in internal/storage/issueops, the rule the domain
+// repository classifies by), so a typo is stored there with a success line
+// (GH#6556).
 //
 // It returns the lookup error that left the target unverified, the miss
 // warnUnresolvedDepTarget reads, and nil when the target was found or was not
@@ -246,6 +250,81 @@ func warnProxiedUnresolvedBulkDepTargets(ctx context.Context, edges []bulkDepEdg
 	warnUnverifiedBulkDepEdges(edges)
 }
 
+// The proxied dep writers resolve their endpoints under the exact rule
+// (utils.ResolvePartialIDExact, GH#8692): a full id or its prefixless form
+// names its issue, while an abbreviation or an id two issues share is refused
+// before anything is written. The direct route also accepts a unique
+// abbreviation there, and so follows a stale id to whichever live id it begins;
+// an edge write here never acts on such a guess.
+
+// proxiedDepSource canonicalizes a dep write's source id. A miss stays as
+// typed, for the write's own refusal.
+func proxiedDepSource(ctx context.Context, uw uow.UnitOfWork, id string) (string, error) {
+	resolved, err := proxiedCanonicalArg(ctx, uw, workapi.NewUOWDetailSource(uw), id, resolveProxiedArgIDExact)
+	if err != nil {
+		return "", fmt.Errorf("resolving issue ID %s: %w", id, err)
+	}
+	return resolved, nil
+}
+
+// proxiedDepTarget canonicalizes a dep write's target id. An "external:" ref
+// is never looked up. A miss is decided as the direct route decides it
+// (resolveUnresolvedDepTarget): a prefixless target is refused, and a prefixed
+// one is kept as typed, for the write to refuse (same prefix) or to store and
+// warn about (another prefix, proxiedDepTargetMiss). A lookup that fails
+// refuses a prefixless target, never reading the failure as a miss; a prefixed
+// one is kept as typed, and the post-write lookup names the failure.
+func proxiedDepTarget(ctx context.Context, uw uow.UnitOfWork, id string) (string, error) {
+	if IsExternalRef(id) {
+		return id, nil
+	}
+	prefixless := types.ExtractPrefix(id) == ""
+	_, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	switch {
+	case err == nil:
+		return id, nil
+	case errors.Is(err, storage.ErrNotFound):
+	case prefixless:
+		return "", fmt.Errorf("resolving dependency ID %s: %w", id, err)
+	default:
+		return id, nil
+	}
+	resolved, err := resolveProxiedArgIDExact(ctx, uw, id)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("resolving dependency ID %s: %w", id, err)
+	case resolved != id:
+		return resolved, nil
+	case prefixless:
+		return "", fmt.Errorf("resolving dependency ID %s: no issue found matching %q", id, id)
+	}
+	return id, nil
+}
+
+// proxiedResolveDepEdge canonicalizes one dep add edge inside the caller's unit
+// of work. The caller has already run the colon-shape refusal, which needs no
+// store.
+func proxiedResolveDepEdge(ctx context.Context, uw uow.UnitOfWork, fromID, toID string) (string, string, error) {
+	from, err := proxiedDepSource(ctx, uw, fromID)
+	if err != nil {
+		return "", "", err
+	}
+	to, err := proxiedDepTarget(ctx, uw, toID)
+	if err != nil {
+		return "", "", err
+	}
+	return from, to, nil
+}
+
+// proxiedResolveDepEdgeTx is proxiedResolveDepEdge for the single-edge writers.
+func proxiedResolveDepEdgeTx(ctx context.Context, fromID, toID string) (string, string, error) {
+	edge, err := proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) ([2]string, error) {
+		from, to, err := proxiedResolveDepEdge(ctx, uw, fromID, toID)
+		return [2]string{from, to}, err
+	})
+	return edge[0], edge[1], err
+}
+
 func runDepBlocksProxiedServer(cmd *cobra.Command, ctx context.Context, blockerID, blockedID string) error {
 	// `bd dep <blocker> --blocks <blocked>` is the fifth dep add surface: this
 	// command's own help calls it "equivalent to: bd dep add <blocked-id>
@@ -261,6 +340,11 @@ func runDepBlocksProxiedServer(cmd *cobra.Command, ctx context.Context, blockerI
 			return HandleErrorRespectJSON("%v", err)
 		}
 	} else if err := refuseMalformedDepTarget(blockedID, blockerID); err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+
+	blockedID, blockerID, err := proxiedResolveDepEdgeTx(ctx, blockedID, blockerID)
+	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
 
@@ -315,24 +399,25 @@ func runDepAddProxiedServer(cmd *cobra.Command, ctx context.Context, args []stri
 	}
 
 	fromID := args[0]
-	var toID string
 	if strings.HasPrefix(dependsOnArg, "external:") {
 		if err := validateExternalRef(dependsOnArg); err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
 	} else if err := refuseMalformedDepTarget(fromID, dependsOnArg); err != nil {
-		// This path resolves no IDs, so the colon-shape refusal is the only
-		// part of the direct route's target decision it can run — and it has to
-		// run it, or the same `bd dep add` invocation is refused in direct mode
-		// and silently stores the be-gmdx5 bogus external ref here (nothing in
-		// ExecuteAddDependencies validates target shape).
+		// The colon-shape refusal needs no store, so it runs before the ids are
+		// resolved: without it the same `bd dep add` invocation is refused in
+		// direct mode and silently stores the be-gmdx5 bogus external ref here
+		// (nothing in ExecuteAddDependencies validates target shape).
 		return HandleErrorRespectJSON("%v", err)
 	}
-	toID = dependsOnArg
-
 	dt := canonicalDependencyType(types.DependencyType(depType))
 
 	if err := validateDependencyType(dt); err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+
+	fromID, toID, err := proxiedResolveDepEdgeTx(ctx, fromID, dependsOnArg)
+	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
 
@@ -370,6 +455,46 @@ func runDepAddProxiedServer(cmd *cobra.Command, ctx context.Context, args []stri
 	return nil
 }
 
+// proxiedBulkDepShapeRefusals is the store-free half of validateBulkDepEdges:
+// each line's external-ref or colon-shape refusal, on the ids as typed.
+func proxiedBulkDepShapeRefusals(edges []bulkDepEdge) []string {
+	var errs []string
+	for _, edge := range edges {
+		var err error
+		if strings.HasPrefix(edge.DependsOnID, "external:") {
+			err = validateExternalRef(edge.DependsOnID)
+		} else {
+			err = refuseMalformedDepTarget(edge.IssueID, edge.DependsOnID)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("line %d: %v", edge.Line, err))
+		}
+	}
+	return errs
+}
+
+// proxiedResolveBulkDepEdges canonicalizes every --file edge in place, in one
+// read unit of work, under proxiedResolveDepEdge's rule, then applies the
+// dotted-child refusal to the resolved ids. It returns every refused line, as
+// validateBulkDepEdges collects them.
+func proxiedResolveBulkDepEdges(ctx context.Context, edges []bulkDepEdge) ([]string, error) {
+	return proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) ([]string, error) {
+		var errs []string
+		for i := range edges {
+			from, to, err := proxiedResolveDepEdge(ctx, uw, edges[i].IssueID, edges[i].DependsOnID)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("line %d: %v", edges[i].Line, err))
+				continue
+			}
+			edges[i].IssueID, edges[i].DependsOnID = from, to
+			if issueops.IsDottedChildDependency(from, to, edges[i].Type) {
+				errs = append(errs, fmt.Sprintf("line %d: cannot add dependency: %s is already a child of %s", edges[i].Line, from, to))
+			}
+		}
+		return errs, nil
+	})
+}
+
 func runDepAddBulkProxied(cmd *cobra.Command, ctx context.Context, file, defaultType string) error {
 	edges, err := readBulkDepEdges(file, defaultType)
 	if err != nil {
@@ -379,18 +504,21 @@ func runDepAddBulkProxied(cmd *cobra.Command, ctx context.Context, file, default
 		return HandleErrorRespectJSON("no dependency edges found")
 	}
 
+	// A file with a malformed line is refused on its shape refusals alone:
+	// they need no store, so they are reported before any id is resolved.
+	if errs := proxiedBulkDepShapeRefusals(edges); len(errs) > 0 {
+		return HandleErrorRespectJSON("%v", bulkDepValidationError(errs))
+	}
+	errs, err := proxiedResolveBulkDepEdges(ctx, edges)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	if len(errs) > 0 {
+		return HandleErrorRespectJSON("%v", bulkDepValidationError(errs))
+	}
+
 	depEdges := make([]issueops.DependencyEdge, 0, len(edges))
 	for _, edge := range edges {
-		if issueops.IsDottedChildDependency(edge.IssueID, edge.DependsOnID, edge.Type) {
-			return HandleErrorRespectJSON("line %d: cannot add dependency: %s is already a child of %s", edge.Line, edge.IssueID, edge.DependsOnID)
-		}
-		if strings.HasPrefix(edge.DependsOnID, "external:") {
-			if err := validateExternalRef(edge.DependsOnID); err != nil {
-				return HandleErrorRespectJSON("line %d: %v", edge.Line, err)
-			}
-		} else if err := refuseMalformedDepTarget(edge.IssueID, edge.DependsOnID); err != nil {
-			return HandleErrorRespectJSON("line %d: %v", edge.Line, err)
-		}
 		depEdges = append(depEdges, issueops.DependencyEdge{
 			IssueID:     edge.IssueID,
 			DependsOnID: edge.DependsOnID,
@@ -439,6 +567,54 @@ func runDepAddBulkProxied(cmd *cobra.Command, ctx context.Context, file, default
 	return nil
 }
 
+// proxiedResolveDepRemoval resolves bd dep remove's endpoints under the dep
+// writers' rule, with the direct route's GH#5005 rule ahead of the target: a
+// target the source's stored edges name exactly is removed as typed and never
+// resolved, so a bare-id row left by an old bug is not mistaken for the
+// qualified edge beside it. If the stored edges cannot be read, the removal is
+// refused rather than resolved.
+func proxiedResolveDepRemoval(ctx context.Context, fromID, toID string) (string, string, error) {
+	from, err := proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
+		return proxiedDepSource(ctx, uw, fromID)
+	})
+	if err != nil {
+		return "", "", err
+	}
+	stored, err := proxiedStoredDepTarget(ctx, from, toID)
+	if err != nil {
+		return "", "", fmt.Errorf("cannot verify the stored edges of %s: %w", from, err)
+	}
+	if stored {
+		return from, toID, nil
+	}
+	to, err := proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
+		return proxiedDepTarget(ctx, uw, toID)
+	})
+	return from, to, err
+}
+
+// proxiedStoredDepTarget reports whether issueID has an outgoing edge whose
+// stored target is exactly rawTarget: exactDependencyTarget on the EdgeReader
+// role.
+func proxiedStoredDepTarget(ctx context.Context, issueID, rawTarget string) (bool, error) {
+	reader, err := proxiedEdgeReader()
+	if err != nil {
+		return false, err
+	}
+	result, err := reader.ReadEdges(ctx, issueops.EdgeReadRequest{IDs: []string{issueID}})
+	if err != nil {
+		return false, err
+	}
+	for _, anchor := range result.Anchors {
+		for _, dep := range anchor.Edges {
+			if dep != nil && dep.DependsOnID == rawTarget {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func runDepRemoveProxiedServer(_ *cobra.Command, ctx context.Context, args []string) error {
 	fromID := args[0]
 	toID := args[1]
@@ -446,6 +622,11 @@ func runDepRemoveProxiedServer(_ *cobra.Command, ctx context.Context, args []str
 		if err := validateExternalRef(toID); err != nil {
 			return HandleErrorRespectJSON("%v", err)
 		}
+	}
+
+	fromID, toID, err := proxiedResolveDepRemoval(ctx, fromID, toID)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
 	}
 
 	editor, err := proxiedDependencyEditor()
@@ -489,6 +670,42 @@ func runDepRemoveProxiedServer(_ *cobra.Command, ctx context.Context, args []str
 	return nil
 }
 
+// proxiedResolveDepListArgs canonicalizes bd dep list's anchors under the
+// direct route's rule (resolveDepListAnchors, GH#8692), in argument order. The
+// ids present exactly are settled in one batched read per plane, so a large
+// batch of full ids costs no per-id lookup. A miss stays as typed, for the
+// role's ghost-anchor warning. A refused (ambiguous) anchor is the command's
+// error for a single id; in batch mode it is warned about on stderr and
+// skipped, as on the direct route.
+func proxiedResolveDepListArgs(ctx context.Context, args []string) ([]string, error) {
+	batchMode := len(args) > 1
+	out, err := proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) ([]string, error) {
+		exact := proxiedExactIDs(ctx, uw, args)
+		src := workapi.NewUOWDetailSource(uw)
+		out := make([]string, 0, len(args))
+		for _, arg := range args {
+			if exact[arg] {
+				out = append(out, arg)
+				continue
+			}
+			resolved, err := proxiedCanonicalArg(ctx, uw, src, arg, resolveProxiedArgID)
+			if err == nil {
+				out = append(out, resolved)
+				continue
+			}
+			if !batchMode {
+				return nil, fmt.Errorf("resolving %s: %w", arg, err)
+			}
+			fmt.Fprintf(os.Stderr, "warning: resolving %s: %s (skipped)\n", arg, remedy.PrintedMessage(err))
+		}
+		return out, nil
+	})
+	if err != nil {
+		return nil, HandleErrorRespectJSON("%v", err)
+	}
+	return out, nil
+}
+
 func runDepListProxiedServer(cmd *cobra.Command, ctx context.Context, args []string) error {
 	direction, _ := cmd.Flags().GetString("direction")
 	typeFilter, _ := cmd.Flags().GetString("type")
@@ -496,10 +713,25 @@ func runDepListProxiedServer(cmd *cobra.Command, ctx context.Context, args []str
 		direction = "down"
 	}
 
+	// The output shape follows the count the caller typed, as on the direct
+	// route, not the count that resolved.
+	batchMode := len(args) > 1
+	args, err := proxiedResolveDepListArgs(ctx, args)
+	if err != nil {
+		return err
+	}
+	if batchMode && len(args) == 0 {
+		if jsonOutput {
+			return outputJSON([]*types.Dependency{})
+		}
+		fmt.Fprintln(os.Stderr, "no resolvable issues in batch")
+		return nil
+	}
+
 	// The multi-id edge listing is a different question with a different
 	// answer shape — raw edge records keyed by source — and it is on the
 	// EdgeReader role.
-	if len(args) > 1 && direction == "down" {
+	if batchMode && direction == "down" {
 		return runDepListRecordsProxiedServer(ctx, args, typeFilter)
 	}
 
@@ -535,7 +767,7 @@ func runDepListProxiedServer(cmd *cobra.Command, ctx context.Context, args []str
 	// for "down" with exactly one arg. Warn on stderr so a cross-database
 	// `bd link` isn't indistinguishable from no link at all (bd-mtla); never
 	// touches stdout/--json.
-	if direction == "down" && len(args) == 1 {
+	if direction == "down" && !batchMode {
 		if reader, err := proxiedEdgeReader(); err == nil {
 			warnDroppedDepEdges(ctx, reader, args[0], typeFilter, allIssues)
 		}
@@ -550,7 +782,7 @@ func runDepListProxiedServer(cmd *cobra.Command, ctx context.Context, args []str
 	}
 
 	if len(allIssues) == 0 {
-		if len(args) == 1 {
+		if !batchMode {
 			if direction == "up" {
 				fmt.Printf("\nNo issues depend on %s\n", args[0])
 			} else {
@@ -591,8 +823,7 @@ func runDepListProxiedServer(cmd *cobra.Command, ctx context.Context, args []str
 // read a clean graph. The role probes each anchor, so the same typo now prints
 // the warning the direct route has always printed.
 //
-// It still resolves NOTHING: an id is passed exactly as the caller spelled it,
-// because this route has never done partial-id resolution.
+// Its ids arrive already resolved by proxiedResolveDepListArgs.
 func runDepListRecordsProxiedServer(ctx context.Context, args []string, typeFilter string) error {
 	reader, err := proxiedEdgeReader()
 	if err != nil {

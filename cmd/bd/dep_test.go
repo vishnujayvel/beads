@@ -1262,18 +1262,18 @@ func TestDepRoutedTargetOpensReadOnly(t *testing.T) {
 	}
 }
 
-// TestDepAddProxiedServerRoutedTargetIsNotUnverified covers the routed
-// answers of the proxied unresolved-target notice (GH#6556), which the
-// stub-server pins in dep_add_target_test.go cannot reach: the proxied writers
-// resolve no IDs, so once the server has missed a cross-prefix target,
+// TestDepAddProxiedServerRoutedTargetIsNotUnverified covers the routed answers
+// of the proxied unresolved-target notice (GH#6556), which the stub-server pins
+// in dep_add_target_test.go cannot reach: the proxied writers keep an
+// unresolved cross-prefix target as typed, so once the server has missed one,
 // proxiedDepTargetMiss follows a prefix route itself. A target the routed rig
 // holds is no typo and gets no notice; one the rig misses is reported as not
-// found, not as a lookup that failed. The server stores the target as typed,
-// so only that exact ID counts as found: an abbreviation of a rig ID, or a
-// hash the rig holds under another prefix, is named with the ID the rig has,
-// and a hash two rig issues share is named as ambiguous. None of them gets
-// the resolver's "resolved to" note, which would confirm an edge that names
-// no issue. Once the rig's metadata.json says proxied-server, the route cannot
+// found, not as a lookup that failed. The server stores the target as typed, so
+// only that exact ID counts as found: an abbreviation of a rig ID, or a hash
+// the rig holds under another prefix, is named with the ID the rig has, and a
+// hash two rig issues share is named as ambiguous. None of them gets the
+// resolver's "resolved to" note, which would confirm an edge that names no
+// issue. Once the rig's metadata.json says proxied-server, the route cannot
 // open it (#5861): bd could not look the target up, so neither the target the
 // rig holds nor a typo gets a notice, and no bd dep remove is offered for a
 // valid edge.

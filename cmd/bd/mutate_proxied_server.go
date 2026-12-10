@@ -244,6 +244,17 @@ func runTagProxiedServer(ctx context.Context, id, label string) error {
 	}
 	details, err := reader.Get(ctx, issueops.GetRequest{ID: id})
 	if errors.Is(err, storage.ErrNotFound) {
+		// The direct route resolves a prefixless or abbreviated id (GH#8692).
+		resolved, rerr := proxiedResolveMissedArg(ctx, id, resolveProxiedArgID)
+		if isProxiedArgRefusal(rerr) {
+			return HandleErrorRespectJSON("tag %s: resolving %s: %v", id, id, rerr)
+		}
+		if rerr == nil && resolved != id {
+			id = resolved
+			details, err = reader.Get(ctx, issueops.GetRequest{ID: id})
+		}
+	}
+	if errors.Is(err, storage.ErrNotFound) {
 		return HandleErrorRespectJSON("tag %s: issue %s not found", id, id)
 	}
 	if err != nil {

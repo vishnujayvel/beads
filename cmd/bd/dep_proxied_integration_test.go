@@ -390,8 +390,8 @@ func TestProxiedServerDepB(t *testing.T) {
 			}
 		})
 
-		// GH#6556: the proxied writers resolve no IDs, so the server stores a
-		// bare cross-prefix typo as before; the notice now comes from a lookup
+		// GH#6556: the proxied writers keep an unresolved cross-prefix target
+		// as typed, so the server stores a bare cross-prefix typo as before; the notice now comes from a lookup
 		// once it is stored, naming the target and the command that removes it.
 		t.Run("unresolved_cross_prefix_warns", func(t *testing.T) {
 			t.Parallel()

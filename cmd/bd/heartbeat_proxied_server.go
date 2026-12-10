@@ -13,14 +13,14 @@ import (
 )
 
 // runHeartbeatProxied is bd heartbeat on the proxied-server plane: the id is
-// resolved exactly, on either plane, in a read unit of work of its own, and
-// the refresh goes through the provider's OWN Heartbeater accessor (the
-// capability the uow leg commits with RunTxScoped: a refresh names no tables
-// and takes its SQL-only form, so it mints exactly ZERO Dolt commits,
-// bd-lrgn1; a re-arm mints at most one, none when a concurrent writer's Dolt
-// commit already took its row). Nothing here sets commandDidWrite.
-// The exit code is the worker contract: 0 = lease refreshed; nonzero = the
-// lease is gone and the worker should stop.
+// resolved as the direct route resolves it (GH#8692), on either plane, in a
+// read unit of work of its own, and the refresh goes through the provider's OWN
+// Heartbeater accessor (the capability the uow leg commits with RunTxScoped: a
+// refresh names no tables and takes its SQL-only form, so it mints exactly ZERO
+// Dolt commits, bd-lrgn1; a re-arm mints at most one, none when a concurrent
+// writer's Dolt commit already took its row). Nothing here sets
+// commandDidWrite. The exit code is the worker contract: 0 = lease refreshed;
+// nonzero = the lease is gone and the worker should stop.
 func runHeartbeatProxied(ctx context.Context, id string) error {
 	issue, err := proxiedHeartbeatTarget(ctx, id)
 	if err != nil {
@@ -49,7 +49,7 @@ func proxiedHeartbeatTarget(ctx context.Context, id string) (*types.Issue, error
 		return nil, err
 	}
 	defer uw.Close(ctx)
-	issue, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	issue, _, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, HandleErrorRespectJSON("issue %s not found", id)
 	}

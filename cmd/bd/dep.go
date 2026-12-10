@@ -113,16 +113,17 @@ func resolveIDForMutation(ctx context.Context, localStore storage.DoltStorage, i
 // refuseMalformedDepTarget refuses a dep add target that contains ":" but is
 // not an "external:" ref. This is the half of the target decision that needs no
 // ID resolution, so it is the half every dep add surface can share — including
-// the proxied-server paths, which deliberately resolve nothing and so cannot
-// call resolveUnresolvedDepTarget. A colon-free target is not this helper's
-// business and returns nil; the caller still owns the resolve/cross-prefix
-// decision. Refusing here rather than per-surface is what keeps `bd dep add`
-// from being mode-dependently correct (be-gmdx5 survived in proxied mode and on
-// --file until every site routed through this). The five sites are: the
-// positional and --file direct routes (both via resolveUnresolvedDepTarget),
-// their two proxied twins, and runDepBlocksProxiedServer — the `bd dep <a>
-// --blocks <b>` alias the dep help documents as equivalent to dep add, which
-// passes the blocker as the target and so inverts the operands.
+// the proxied-server paths, which resolve under their own exact rule
+// (proxiedResolveDepEdge) rather than resolveUnresolvedDepTarget. A colon-free
+// target is not this helper's business and returns nil; the caller still owns
+// the resolve/cross-prefix decision. Refusing here rather than per-surface is
+// what keeps `bd dep add` from being mode-dependently correct (be-gmdx5
+// survived in proxied mode and on --file until every site routed through this).
+// The five sites are: the positional and --file direct routes (both via
+// resolveUnresolvedDepTarget), their two proxied twins, and
+// runDepBlocksProxiedServer — the `bd dep <a> --blocks <b>` alias the dep help
+// documents as equivalent to dep add, which passes the blocker as the target
+// and so inverts the operands.
 //
 // The refused shape is be-gmdx5 itself: a "type:id" positional arg (e.g.
 // "discovered-from:ga-x", the spec syntax `bd create --deps` accepts) was read
@@ -1017,7 +1018,8 @@ func readDepListEdges(ctx context.Context, anchors []depListAnchor, typeFilter s
 //
 // It exists because resolving a batch one argument at a time costs a search and
 // a full issue read per id: 5000 ids took 15 to 20 seconds against a Dolt
-// server where the proxied route, which resolves nothing, took under one. An
+// server where the proxied route, which settles exact ids in one read too
+// (proxiedResolveDepListArgs), took under one. An
 // id that is present exactly as typed resolves to itself in the local store
 // (the first thing the per-argument resolver tries), so the role's own anchor
 // probe settles it, and the same read brings its edges back.
