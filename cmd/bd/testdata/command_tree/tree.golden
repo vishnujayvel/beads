@@ -3855,14 +3855,14 @@ bd graph check
     | Returns exit code 0 if the graph is clean, 1 if issues are found.
 
 bd heartbeat
-  use: "heartbeat <id>"
+  use: "heartbeat <id> [<id>...]"
   aliases: ["hb"]
-  short: "Refresh the lease on an issue you hold in_progress"
+  short: "Refresh the lease on issues you hold in_progress"
   group: "issues"
   hidden: false
   runnable: true
   long:
-    | Refresh the lease on an issue you currently hold in_progress.
+    | Refresh the lease on one or more issues you currently hold in_progress.
     |
     | A claim carries a lease that expires after a TTL. A worker keeps its claim alive
     | by heartbeating faster than the TTL; once it stops (because it died), the lease
@@ -3885,9 +3885,18 @@ bd heartbeat
     | --ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it cuts the
     | lease back to the default.
     |
+    | With several IDs, each lease is refreshed on its own, in the order given: a
+    | failure on one ID does not stop the others. Exit status is 0 only when every
+    | lease was refreshed. With --json, one ID prints the single result object
+    | {"id","status":"heartbeat","owner"}; several IDs print an array with one entry
+    | per ID in the order given, {"id","status":"heartbeat","owner"} for a refreshed
+    | lease and {"id","status":"error","error"} for a failure (wrapped in "data"
+    | when BD_JSON_ENVELOPE=1). Failures are also printed to stderr.
+    |
     | Examples:
     |   bd heartbeat bd-123
     |   bd hb bd-123
+    |   bd heartbeat bd-123 bd-456 bd-789
     |   bd heartbeat --ttl 2h bd-123
   flag --ttl type=duration default="0s" usage="The refreshed lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. The length is per call: a heartbeat without --ttl resets the expiry to now plus the default length, even on a claim armed with a longer --ttl, so pass it on every heartbeat. Refused on a remote bd serve backend"
 

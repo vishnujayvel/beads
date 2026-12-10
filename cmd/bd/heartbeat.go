@@ -1,21 +1,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/steveyegge/beads/internal/metrics"
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/issueops"
 )
 
 var heartbeatCmd = &cobra.Command{
-	Use:     "heartbeat <id>",
+	Use:     "heartbeat <id> [<id>...]",
 	Aliases: []string{"hb"},
 	GroupID: "issues",
-	Short:   "Refresh the lease on an issue you hold in_progress",
-	Long: `Refresh the lease on an issue you currently hold in_progress.
+	Short:   "Refresh the lease on issues you hold in_progress",
+	Long: `Refresh the lease on one or more issues you currently hold in_progress.
 
 A claim carries a lease that expires after a TTL. A worker keeps its claim alive
 by heartbeating faster than the TTL; once it stops (because it died), the lease
@@ -38,11 +42,20 @@ the default without it. The length is per call, so a worker that claimed with
 --ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it cuts the
 lease back to the default.
 
+With several IDs, each lease is refreshed on its own, in the order given: a
+failure on one ID does not stop the others. Exit status is 0 only when every
+lease was refreshed. With --json, one ID prints the single result object
+{"id","status":"heartbeat","owner"}; several IDs print an array with one entry
+per ID in the order given, {"id","status":"heartbeat","owner"} for a refreshed
+lease and {"id","status":"error","error"} for a failure (wrapped in "data"
+when BD_JSON_ENVELOPE=1). Failures are also printed to stderr.
+
 Examples:
   bd heartbeat bd-123
   bd hb bd-123
+  bd heartbeat bd-123 bd-456 bd-789
   bd heartbeat --ttl 2h bd-123`,
-	Args:          cobra.ExactArgs(1),
+	Args:          cobra.MinimumNArgs(1),
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -62,76 +75,141 @@ Examples:
 			return err
 		}
 		ctx := withLeaseTTL(rootCtx, leaseTTL)
-		id := args[0]
 
-		// One role on every route: the store's own
-		// Heartbeater accessor on the direct routes — dolt, embedded dolt and
-		// a registered HTTP backend, where it dials issues.heartbeat and an
-		// older server is refused before the dial naming the token — and the
-		// proxied-server provider's on the proxied one. On every leg a refresh
-		// writes ONLY the lease row (no revision remint, no history, no Dolt
-		// commit); a re-arm is recorded as a mutation and committed once.
-		if usesProxiedServer() {
-			return runHeartbeatProxied(ctx, id)
-		}
-
-		result, err := resolveAndGetIssueForMutation(ctx, store, id)
-		if err != nil {
-			if result != nil {
-				result.Close()
+		if len(args) == 1 {
+			id, title, err := heartbeatOne(ctx, leaseTTL, args[0])
+			if err != nil {
+				return HandleErrorRespectJSON("%s", err.Error())
 			}
-			return HandleErrorRespectJSON("resolving %s: %v", id, err)
+			SetLastTouchedID(id)
+			return renderHeartbeatSuccess(id, title)
 		}
-		if result == nil || result.Issue == nil {
-			if result != nil {
-				result.Close()
-			}
-			return HandleErrorRespectJSON("issue %s not found", id)
-		}
-		defer result.Close()
-
-		issueStore := result.Store
-		if err := leaseTTLRemoteRefusal(issueStore, leaseTTL, "heartbeat"); err != nil {
-			return HandleErrorRespectJSON("heartbeat %s: %v", result.ResolvedID, err)
-		}
-		heartbeater, err := issueStore.Heartbeater()
-		if err != nil {
-			return HandleErrorRespectJSON("heartbeat %s: %v", result.ResolvedID, err)
-		}
-		if _, err := heartbeater.Heartbeat(ctx, issueops.HeartbeatRequest{
-			Actor:   currentActor(),
-			IssueID: result.ResolvedID,
-		}); err != nil {
-			return HandleErrorRespectJSON("heartbeat %s: %v", result.ResolvedID, err)
-		}
-
-		if err := commitPendingIfEmbedded(ctx, issueStore, currentActor(), doltAutoCommitParams{
-			Command:  "heartbeat",
-			IssueIDs: []string{result.ResolvedID},
-		}); err != nil {
-			return HandleErrorRespectJSON("failed to commit: %v", err)
-		}
-
-		SetLastTouchedID(result.ResolvedID)
-
-		return renderHeartbeatSuccess(result.ResolvedID, result.Issue.Title)
+		return runHeartbeatBatch(ctx, leaseTTL, args)
 	},
 }
 
-// renderHeartbeatSuccess prints the success shape every storage route shares —
-// the direct path and the proxied-server path (runHeartbeatProxied) call
-// exactly this code, so the --json contract workers parse
+// heartbeatStatusOK is the status a refreshed lease reports under --json.
+const heartbeatStatusOK = "heartbeat"
+
+// heartbeatOne refreshes the lease on one requested ID and returns its
+// canonical ID and title. On failure the returned ID is the canonical one
+// when resolution got that far, otherwise the ID as requested.
+//
+// One role on every route: the store's own Heartbeater accessor on the direct
+// routes — dolt, embedded dolt and a registered HTTP backend, where it dials
+// issues.heartbeat and an older server is refused before the dial naming the
+// token — and the proxied-server provider's on the proxied one. On every leg a
+// refresh writes ONLY the lease row (no revision remint, no history, no Dolt
+// commit); a re-arm is recorded as a mutation and committed once.
+func heartbeatOne(ctx context.Context, leaseTTL time.Duration, id string) (string, string, error) {
+	if usesProxiedServer() {
+		return heartbeatOneProxied(ctx, id)
+	}
+
+	result, err := resolveAndGetIssueForMutation(ctx, store, id)
+	if err != nil {
+		if result != nil {
+			result.Close()
+		}
+		return id, "", fmt.Errorf("resolving %s: %v", id, err)
+	}
+	if result == nil || result.Issue == nil {
+		if result != nil {
+			result.Close()
+		}
+		return id, "", fmt.Errorf("issue %s not found", id)
+	}
+	defer result.Close()
+
+	resolved := result.ResolvedID
+	issueStore := result.Store
+	if err := leaseTTLRemoteRefusal(issueStore, leaseTTL, "heartbeat"); err != nil {
+		return resolved, "", fmt.Errorf("heartbeat %s: %v", resolved, err)
+	}
+	heartbeater, err := issueStore.Heartbeater()
+	if err != nil {
+		return resolved, "", fmt.Errorf("heartbeat %s: %v", resolved, err)
+	}
+	if _, err := heartbeater.Heartbeat(ctx, issueops.HeartbeatRequest{
+		Actor:   currentActor(),
+		IssueID: resolved,
+	}); err != nil {
+		return resolved, "", fmt.Errorf("heartbeat %s: %v", resolved, err)
+	}
+
+	if err := commitPendingIfEmbedded(ctx, issueStore, currentActor(), doltAutoCommitParams{
+		Command:  "heartbeat",
+		IssueIDs: []string{resolved},
+	}); err != nil {
+		return resolved, "", fmt.Errorf("failed to commit: %v", err)
+	}
+	return resolved, result.Issue.Title, nil
+}
+
+// heartbeatBatchEntry is one element of the --json array a multi-ID
+// heartbeat prints. A refreshed lease carries owner; a failure carries error.
+type heartbeatBatchEntry struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Owner  string `json:"owner,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// runHeartbeatBatch refreshes each requested lease independently, in order,
+// and exits nonzero when any of them failed.
+func runHeartbeatBatch(ctx context.Context, leaseTTL time.Duration, ids []string) error {
+	entries := make([]heartbeatBatchEntry, 0, len(ids))
+	failed := false
+	firstRefreshed := ""
+	for _, requested := range ids {
+		id, title, err := heartbeatOne(ctx, leaseTTL, requested)
+		if err != nil {
+			failed = true
+			entries = append(entries, heartbeatBatchEntry{ID: id, Status: "error", Error: err.Error()})
+			fmt.Fprintf(os.Stderr, "Error: %s\n", remedy.PrintedText(err.Error()))
+			continue
+		}
+		if firstRefreshed == "" {
+			firstRefreshed = id
+		}
+		entries = append(entries, heartbeatBatchEntry{ID: id, Status: heartbeatStatusOK, Owner: currentActor()})
+		if !jsonOutput {
+			printHeartbeatLine(id, title)
+		}
+	}
+	if firstRefreshed != "" {
+		SetLastTouchedID(firstRefreshed)
+	}
+	if jsonOutput {
+		if err := outputJSON(entries); err != nil {
+			return HandleError("%v", err)
+		}
+	}
+	if failed {
+		return SilentExit()
+	}
+	return nil
+}
+
+// renderHeartbeatSuccess prints the single-ID success shape every storage
+// route shares, so the --json contract workers parse
 // ({"id","status":"heartbeat","owner"}) cannot drift between modes.
 func renderHeartbeatSuccess(id, title string) error {
 	if jsonOutput {
 		return outputJSON(map[string]string{
 			"id":     id,
-			"status": "heartbeat",
+			"status": heartbeatStatusOK,
 			"owner":  currentActor(),
 		})
 	}
-	fmt.Printf("%s Heartbeat %s (lease refreshed)\n", ui.RenderPass("✓"), formatFeedbackID(id, title))
+	printHeartbeatLine(id, title)
 	return nil
+}
+
+// printHeartbeatLine is the text line for one refreshed lease, single-ID or
+// batch.
+func printHeartbeatLine(id, title string) {
+	fmt.Printf("%s Heartbeat %s (lease refreshed)\n", ui.RenderPass("✓"), formatFeedbackID(id, title))
 }
 
 func init() {

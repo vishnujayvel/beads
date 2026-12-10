@@ -189,6 +189,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd heartbeat` (and `bd hb`) take several issue IDs.** Each lease is
+  refreshed on its own, in the order given, so one refused ID does not stop
+  the others; the exit status is nonzero when any ID failed. With `--json`,
+  one ID still prints the single `{"id","status":"heartbeat","owner"}`
+  object; several IDs print an array with one entry per ID, carrying
+  `"status":"heartbeat"` and `owner`, or `"status":"error"` and `error`;
+  each failure is also printed to stderr. (#8369)
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

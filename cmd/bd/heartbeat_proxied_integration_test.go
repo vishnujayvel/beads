@@ -154,6 +154,85 @@ func TestProxiedServerHeartbeat(t *testing.T) {
 		}
 	})
 
+	t.Run("multiple_ids", func(t *testing.T) {
+		// GH#8369: each lease is refreshed on its own, a refused ID does not
+		// stop the others, the exit is nonzero, and --json prints one entry
+		// per ID in the order given.
+		first := bdProxiedCreate(t, bd, p.dir, "Batch first", "--type", "task")
+		bdProxiedUpdate(t, bd, p.dir, first.ID, "--claim", "--actor", "batch-worker")
+		theirs := bdProxiedCreate(t, bd, p.dir, "Batch theirs", "--type", "task")
+		bdProxiedUpdate(t, bd, p.dir, theirs.ID, "--claim", "--actor", "someone-else")
+		last := bdProxiedCreate(t, bd, p.dir, "Batch last", "--type", "task")
+		bdProxiedUpdate(t, bd, p.dir, last.ID, "--claim", "--actor", "batch-worker")
+		missing := "hbt-batchmissing"
+		backdateLease(t, first.ID, time.Hour)
+		backdateLease(t, last.ID, time.Hour)
+		_, theirsExpires, _, _ := leaseRow(t, theirs.ID)
+
+		commitsBefore := doltCommits(t)
+		out, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "--actor", "batch-worker",
+			"heartbeat", first.ID, theirs.ID, missing, last.ID, "--json")
+		if err == nil {
+			t.Fatalf("expected nonzero exit when some heartbeats fail\nstdout:\n%s\nstderr:\n%s", out, stderr)
+		}
+		if commitsAfter := doltCommits(t); commitsAfter != commitsBefore {
+			t.Errorf("batch heartbeat minted Dolt commits: %d -> %d", commitsBefore, commitsAfter)
+		}
+		for _, id := range []string{first.ID, last.ID} {
+			if _, expires, _, ok := leaseRow(t, id); !ok || !expires.After(time.Now().UTC()) {
+				t.Errorf("%s lease not refreshed (ok=%v expires=%v)", id, ok, expires)
+			}
+		}
+		if _, expires, _, _ := leaseRow(t, theirs.ID); !expires.Equal(theirsExpires) {
+			t.Errorf("another actor's lease on %s moved: %v -> %v", theirs.ID, theirsExpires, expires)
+		}
+
+		s := strings.TrimSpace(out)
+		start := strings.Index(s, "[")
+		if start < 0 {
+			t.Fatalf("no JSON array in batch heartbeat --json output:\n%s", out)
+		}
+		var entries []map[string]any
+		if jerr := json.Unmarshal([]byte(s[start:]), &entries); jerr != nil {
+			t.Fatalf("parse batch heartbeat --json: %v\n%s", jerr, out)
+		}
+		want := []struct{ id, status string }{
+			{first.ID, "heartbeat"}, {theirs.ID, "error"}, {missing, "error"}, {last.ID, "heartbeat"},
+		}
+		if len(entries) != len(want) {
+			t.Fatalf("got %d entries, want %d:\n%s", len(entries), len(want), out)
+		}
+		for i, w := range want {
+			if entries[i]["id"] != w.id || entries[i]["status"] != w.status {
+				t.Errorf("entry %d = %v, want id %s status %s", i, entries[i], w.id, w.status)
+			}
+			_, hasErr := entries[i]["error"]
+			owner, hasOwner := entries[i]["owner"]
+			if failed := w.status == "error"; hasErr != failed || hasOwner == failed {
+				t.Errorf("entry %d keys wrong for status %s: %v", i, w.status, entries[i])
+			}
+			if hasOwner && owner != "batch-worker" {
+				t.Errorf("entry %d owner = %v, want batch-worker", i, owner)
+			}
+		}
+
+		// Text mode: one line per refreshed lease on stdout, one per failure
+		// on stderr, in the order given.
+		textOut, textErr, err := bdProxiedRunBuffers(t, bd, p.dir, "--actor", "batch-worker",
+			"hb", first.ID, theirs.ID, missing, last.ID)
+		if err == nil {
+			t.Fatalf("expected nonzero exit in text mode\nstdout:\n%s\nstderr:\n%s", textOut, textErr)
+		}
+		firstAt, lastAt := strings.Index(textOut, "Heartbeat "+first.ID), strings.Index(textOut, "Heartbeat "+last.ID)
+		if firstAt < 0 || lastAt < firstAt {
+			t.Errorf("text stdout lacks ordered success lines for %s and %s:\n%s", first.ID, last.ID, textOut)
+		}
+		theirsAt, missingAt := strings.Index(textErr, "heartbeat "+theirs.ID+": "), strings.Index(textErr, "issue "+missing+" not found")
+		if theirsAt < 0 || missingAt < theirsAt {
+			t.Errorf("text stderr lacks ordered errors for %s and %s:\n%s", theirs.ID, missing, textErr)
+		}
+	})
+
 	t.Run("wrong_owner_refused", func(t *testing.T) {
 		issue := bdProxiedCreate(t, bd, p.dir, "Not your lease", "--type", "task")
 		bdProxiedUpdate(t, bd, p.dir, issue.ID, "--claim", "--actor", "worker-7")

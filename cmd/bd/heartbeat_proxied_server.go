@@ -12,49 +12,53 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
-// runHeartbeatProxied is bd heartbeat on the proxied-server plane: the id is
-// resolved exactly, on either plane, in a read unit of work of its own, and
-// the refresh goes through the provider's OWN Heartbeater accessor (the
+// heartbeatOneProxied is one bd heartbeat ID on the proxied-server plane: the
+// id is resolved exactly, on either plane, in a read unit of work of its own,
+// and the refresh goes through the provider's OWN Heartbeater accessor (the
 // capability the uow leg commits with RunTxScoped: a refresh names no tables
 // and takes its SQL-only form, so it mints exactly ZERO Dolt commits,
 // bd-lrgn1; a re-arm mints at most one, none when a concurrent writer's Dolt
 // commit already took its row). Nothing here sets commandDidWrite.
 // The exit code is the worker contract: 0 = lease refreshed; nonzero = the
 // lease is gone and the worker should stop.
-func runHeartbeatProxied(ctx context.Context, id string) error {
+func heartbeatOneProxied(ctx context.Context, id string) (string, string, error) {
 	issue, err := proxiedHeartbeatTarget(ctx, id)
 	if err != nil {
-		return err
+		return id, "", err
 	}
 	heartbeater, err := proxiedHeartbeater()
 	if err != nil {
-		return HandleErrorRespectJSON("heartbeat %s: %v", issue.ID, err)
+		return issue.ID, "", fmt.Errorf("heartbeat %s: %v", issue.ID, err)
 	}
 	if _, err := heartbeater.Heartbeat(ctx, issueops.HeartbeatRequest{
 		Actor:   currentActor(),
 		IssueID: issue.ID,
 	}); err != nil {
-		return HandleErrorRespectJSON("heartbeat %s: %v", issue.ID, err)
+		return issue.ID, "", fmt.Errorf("heartbeat %s: %v", issue.ID, err)
 	}
-	SetLastTouchedID(issue.ID)
-	return renderHeartbeatSuccess(issue.ID, issue.Title)
+	return issue.ID, issue.Title, nil
 }
 
 // proxiedHeartbeatTarget reads the row a proxied heartbeat names, on either
 // plane (a wisp resolves here and the role refuses it as ephemeral), for its
-// canonical id and the title the feedback line prints.
+// canonical id and the title the feedback line prints. It opens its unit of
+// work itself rather than through proxiedOpenReadUOW, which prints its error:
+// in a batch every ID's failure, this one included, belongs in that ID's entry.
 func proxiedHeartbeatTarget(ctx context.Context, id string) (*types.Issue, error) {
-	uw, err := proxiedOpenReadUOW(ctx)
+	if uowProvider == nil {
+		return nil, errors.New("proxied-server UOW provider not initialized")
+	}
+	uw, err := uowProvider.NewUOW(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open unit of work: %v", err)
 	}
 	defer uw.Close(ctx)
 	issue, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
 	if errors.Is(err, storage.ErrNotFound) {
-		return nil, HandleErrorRespectJSON("issue %s not found", id)
+		return nil, fmt.Errorf("issue %s not found", id)
 	}
 	if err != nil {
-		return nil, HandleErrorRespectJSON("resolving %s: %v", id, err)
+		return nil, fmt.Errorf("resolving %s: %v", id, err)
 	}
 	return issue, nil
 }
