@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1077,4 +1078,163 @@ func proxiedCurrentCommit(t *testing.T, p proxiedProject) string {
 		t.Fatalf("read HASHOF('HEAD'): %v", err)
 	}
 	return hash
+}
+
+// TestProxiedServerPrefixlessIDs guards GH#8692: on a proxied server a full id
+// and the same id without the workspace prefix name one issue or wisp, as they
+// do on the direct route, for show (every view), history and label.
+func TestProxiedServerPrefixlessIDs(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	p := newSharedProxiedProject(t, bd, "pfl")
+	epic := bdProxiedCreate(t, bd, p.dir, "Prefixless epic", "--type", "epic")
+	issue := bdProxiedCreate(t, bd, p.dir, "Prefixless target", "--type", "task", "--parent", epic.ID)
+	bdProxiedUpdate(t, bd, p.dir, issue.ID, "--priority", "1")
+	wisp := bdProxiedCreate(t, bd, p.dir, "Prefixless wisp", "--type", "task", "--ephemeral")
+	bare := func(id string) string {
+		t.Helper()
+		b := strings.TrimPrefix(id, "pfl-")
+		if b == id {
+			t.Fatalf("id %q does not carry the pfl- prefix", id)
+		}
+		return b
+	}
+	hash, epicHash, wispHash := bare(issue.ID), bare(epic.ID), bare(wisp.ID)
+
+	t.Run("show_text", func(t *testing.T) {
+		out := bdProxiedShowRaw(t, bd, p.dir, hash)
+		if !strings.Contains(out, "Prefixless target") || !strings.Contains(out, issue.ID) {
+			t.Errorf("bd show %s should show %s:\n%s", hash, issue.ID, out)
+		}
+	})
+
+	t.Run("show_json", func(t *testing.T) {
+		out := bdProxiedShowRaw(t, bd, p.dir, hash, "--json")
+		if !strings.Contains(out, `"id": "`+issue.ID+`"`) && !strings.Contains(out, `"id":"`+issue.ID+`"`) {
+			t.Errorf("bd show %s --json should carry id %s:\n%s", hash, issue.ID, out)
+		}
+	})
+
+	t.Run("show_wisp", func(t *testing.T) {
+		out := bdProxiedShowRaw(t, bd, p.dir, wispHash)
+		if !strings.Contains(out, "Prefixless wisp") || !strings.Contains(out, wisp.ID) {
+			t.Errorf("bd show %s should show wisp %s:\n%s", wispHash, wisp.ID, out)
+		}
+	})
+
+	t.Run("show_children", func(t *testing.T) {
+		out := bdProxiedShowRaw(t, bd, p.dir, epicHash, "--children")
+		if !strings.Contains(out, "Children of "+epic.ID) || !strings.Contains(out, issue.ID) {
+			t.Errorf("bd show %s --children should list %s under %s:\n%s", epicHash, issue.ID, epic.ID, out)
+		}
+	})
+
+	t.Run("show_refs", func(t *testing.T) {
+		out := bdProxiedShowRaw(t, bd, p.dir, epicHash, "--refs")
+		if !strings.Contains(out, "References to "+epic.ID) || !strings.Contains(out, issue.ID) {
+			t.Errorf("bd show %s --refs should list %s as a reference to %s:\n%s", epicHash, issue.ID, epic.ID, out)
+		}
+	})
+
+	t.Run("history", func(t *testing.T) {
+		out, err := bdProxiedRun(t, bd, p.dir, "history", hash)
+		if err != nil {
+			t.Fatalf("bd history %s: %v\n%s", hash, err, out)
+		}
+		s := string(out)
+		if strings.Contains(s, "No history found") || !strings.Contains(s, "History for "+issue.ID) {
+			t.Errorf("bd history %s should report %s's history:\n%s", hash, issue.ID, s)
+		}
+	})
+
+	t.Run("label_add_list_remove", func(t *testing.T) {
+		bdProxiedLabel(t, bd, p.dir, "add", hash, "pfx-label")
+		if got := bdProxiedLabelListJSON(t, bd, p.dir, hash); len(got) != 1 || got[0] != "pfx-label" {
+			t.Errorf("label list %s = %v, want [pfx-label]", hash, got)
+		}
+		if got := bdProxiedLabelListJSON(t, bd, p.dir, issue.ID); len(got) != 1 || got[0] != "pfx-label" {
+			t.Errorf("label list %s = %v, want [pfx-label]", issue.ID, got)
+		}
+		bdProxiedLabel(t, bd, p.dir, "remove", hash, "pfx-label")
+		if got := bdProxiedLabelListJSON(t, bd, p.dir, issue.ID); len(got) != 0 {
+			t.Errorf("label list %s after remove = %v, want []", issue.ID, got)
+		}
+	})
+
+	t.Run("label_wisp", func(t *testing.T) {
+		bdProxiedLabel(t, bd, p.dir, "add", wispHash, "wisp-label")
+		if got := bdProxiedLabelListJSON(t, bd, p.dir, wisp.ID); len(got) != 1 || got[0] != "wisp-label" {
+			t.Errorf("label list %s = %v, want [wisp-label]", wisp.ID, got)
+		}
+	})
+
+	t.Run("label_propagate", func(t *testing.T) {
+		bdProxiedLabel(t, bd, p.dir, "propagate", epicHash, "from-epic")
+		if got := bdProxiedLabelListJSON(t, bd, p.dir, issue.ID); !slices.Contains(got, "from-epic") {
+			t.Errorf("label list %s = %v, want it to hold from-epic", issue.ID, got)
+		}
+	})
+
+	t.Run("missing_id_still_reports_not_found", func(t *testing.T) {
+		_, stderr := bdProxiedShowFail(t, bd, p.dir, "zzzz999")
+		if !strings.Contains(stderr, "Issue zzzz999 not found") {
+			t.Errorf("bd show zzzz999 stderr = %q, want a not-found line", stderr)
+		}
+	})
+}
+
+// TestProxiedServerAmbiguousPartialID pins the other half of GH#8692's rule:
+// an abbreviation that matches two issues is refused, never guessed, and show
+// reports it per id and goes on, as the direct route does.
+func TestProxiedServerAmbiguousPartialID(t *testing.T) {
+	requireSharedProxiedServer(t)
+	t.Parallel()
+	bd := buildEmbeddedBD(t)
+	p := newSharedProxiedProject(t, bd, "amb")
+	bdProxiedCreate(t, bd, p.dir, "Twin one", "--type", "task", "--id", "amb-qq1")
+	bdProxiedCreate(t, bd, p.dir, "Twin two", "--type", "task", "--id", "amb-qq2")
+	other := bdProxiedCreate(t, bd, p.dir, "Bystander", "--type", "task")
+
+	t.Run("show_skips_ambiguous_and_shows_the_rest", func(t *testing.T) {
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "show", "qq", other.ID)
+		if err != nil {
+			t.Fatalf("bd show qq %s: %v\nstdout:\n%s\nstderr:\n%s", other.ID, err, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "ambiguous") {
+			t.Errorf("stderr = %q, want an ambiguous-id line for qq", stderr)
+		}
+		if !strings.Contains(stdout, "Bystander") || strings.Contains(stdout, "Twin") {
+			t.Errorf("stdout should show only the bystander:\n%s", stdout)
+		}
+	})
+
+	t.Run("show_only_ambiguous_fails", func(t *testing.T) {
+		_, stderr := bdProxiedShowFail(t, bd, p.dir, "qq")
+		if !strings.Contains(stderr, "ambiguous") {
+			t.Errorf("stderr = %q, want an ambiguous-id line", stderr)
+		}
+	})
+
+	t.Run("history_refuses", func(t *testing.T) {
+		out, err := bdProxiedRun(t, bd, p.dir, "history", "qq")
+		if err == nil || !strings.Contains(string(out), "ambiguous") {
+			t.Errorf("bd history qq: err = %v, want an ambiguous-id failure:\n%s", err, out)
+		}
+	})
+
+	t.Run("label_add_accepts_unique_abbreviation", func(t *testing.T) {
+		single := bdProxiedCreate(t, bd, p.dir, "Single", "--type", "task", "--id", "amb-zz77")
+		bdProxiedLabel(t, bd, p.dir, "add", "zz7", "abbr")
+		if got := bdProxiedLabelListJSON(t, bd, p.dir, single.ID); len(got) != 1 || got[0] != "abbr" {
+			t.Errorf("label list %s = %v, want [abbr]", single.ID, got)
+		}
+	})
+
+	t.Run("label_add_refuses", func(t *testing.T) {
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "label", "add", "qq", "x")
+		if err == nil || !strings.Contains(stderr, "ambiguous") {
+			t.Errorf("bd label add qq x: err = %v, want an ambiguous-id failure\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+	})
 }

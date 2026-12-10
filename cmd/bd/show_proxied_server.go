@@ -18,6 +18,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/uimd"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -170,6 +171,24 @@ func resolveShowProxiedIDs(ctx context.Context, in *showProxiedInput) error {
 	return nil
 }
 
+// proxiedShowDetails reads one id argument's detail view, retrying an exact
+// miss once under resolveProxiedArgID, so an exact id never reaches the
+// partial-id search.
+func proxiedShowDetails(ctx context.Context, rd issueops.Reader, uw uow.UnitOfWork, in *showProxiedInput, id string) (*types.IssueDetails, error) {
+	details, err := rd.Get(ctx, in.getRequest(id))
+	if !errors.Is(err, storage.ErrNotFound) {
+		return details, err
+	}
+	resolved, rerr := resolveProxiedArgID(ctx, uw, id)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if resolved == id {
+		return nil, err
+	}
+	return rd.Get(ctx, in.getRequest(resolved))
+}
+
 // proxiedListDeps and proxiedGetComments stay CLI-local: they feed the
 // terminal rendering below, which is presentation, not the shared detail
 // shape. The domain-shaped reads live in internal/workapi.
@@ -272,12 +291,13 @@ func runShowProxiedAsOf(ctx context.Context, uw uow.UnitOfWork, in *showProxiedI
 func runShowProxiedRefs(ctx context.Context, uw uow.UnitOfWork, in *showProxiedInput) {
 	src := workapi.NewUOWDetailSource(uw)
 	allRefs := make(map[string][]*types.IssueWithDependencyMetadata, len(in.ids))
-	for _, id := range in.ids {
-		_, isWisp, err := workapi.GetIssueOrWisp(ctx, src, id)
+	for _, arg := range in.ids {
+		issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, src, arg)
 		if err != nil {
-			reportIssueLookupFailure("resolving", id, err)
+			reportIssueLookupFailure("resolving", arg, err)
 			continue
 		}
+		id := issue.ID
 		refs, err := proxiedListDeps(ctx, uw, id, isWisp, domain.DepListFilter{Direction: domain.DepDirectionIn})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error getting refs for %s: %v\n", id, err)
@@ -306,12 +326,13 @@ func runShowProxiedRefs(ctx context.Context, uw uow.UnitOfWork, in *showProxiedI
 func runShowProxiedChildren(ctx context.Context, uw uow.UnitOfWork, in *showProxiedInput) {
 	src := workapi.NewUOWDetailSource(uw)
 	allChildren := make(map[string][]*types.IssueWithDependencyMetadata, len(in.ids))
-	for _, id := range in.ids {
-		_, isWisp, err := workapi.GetIssueOrWisp(ctx, src, id)
+	for _, arg := range in.ids {
+		issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, src, arg)
 		if err != nil {
-			reportIssueLookupFailure("resolving", id, err)
+			reportIssueLookupFailure("resolving", arg, err)
 			continue
 		}
+		id := issue.ID
 		kids, err := proxiedListDeps(ctx, uw, id, isWisp, domain.DepListFilter{
 			Types:     []types.DependencyType{types.DepParentChild},
 			Direction: domain.DepDirectionIn,
@@ -351,7 +372,7 @@ func runShowProxiedThread(ctx context.Context, uw uow.UnitOfWork, in *showProxie
 	if len(in.ids) == 0 {
 		return nil
 	}
-	startMsg, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), in.ids[0])
+	startMsg, _, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), in.ids[0])
 	if errors.Is(err, storage.ErrNotFound) {
 		return HandleErrorRespectJSON("message %s not found", in.ids[0])
 	}
@@ -495,12 +516,13 @@ func runShowProxiedDefault(ctx context.Context, uw uow.UnitOfWork, in *showProxi
 	foundCount := 0
 	for idx, id := range in.ids {
 		if rd != nil {
-			details, derr := rd.Get(ctx, in.getRequest(id))
+			details, derr := proxiedShowDetails(ctx, rd, uw, in, id)
 			if derr != nil {
-				if errors.Is(derr, storage.ErrNotFound) {
-					// The corpus pins this pair for a missing id: the human
-					// line here, and the envelope below once the batch ends
-					// with nothing to emit.
+				if errors.Is(derr, storage.ErrNotFound) || errors.Is(derr, utils.ErrAmbiguousID) {
+					// The corpus pins this pair for a missing id, and an
+					// ambiguous one takes the same path: the human line here,
+					// and the envelope below once the batch ends with nothing
+					// to emit.
 					reportIssueLookupFailure("fetching", id, derr)
 					continue
 				}
@@ -523,7 +545,7 @@ func runShowProxiedDefault(ctx context.Context, uw uow.UnitOfWork, in *showProxi
 			continue
 		}
 
-		issue, isWisp, err := workapi.GetIssueOrWisp(ctx, src, id)
+		issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, src, id)
 		if err != nil {
 			reportIssueLookupFailure("fetching", id, err)
 			continue

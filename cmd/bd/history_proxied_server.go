@@ -11,5 +11,10 @@ func runHistoryProxiedServer(ctx context.Context, issueID string, limit int, sho
 	}
 	defer uw.Close(ctx)
 
+	issueID, err = resolveProxiedArgID(ctx, uw, issueID)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+
 	return runHistory(ctx, uw.IssueUseCase(), issueID, limit, showEvents)
 }

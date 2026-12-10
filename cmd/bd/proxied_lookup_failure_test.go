@@ -17,7 +17,9 @@ import (
 )
 
 // stubLookupIssueUC answers the two lookups workapi.GetIssueOrWisp makes and
-// nothing else. A miss carries the shape the real domain seam produces:
+// the two searches the partial-id fallback (resolveProxiedArgID) runs after a
+// miss, which find nothing, and nothing else. A miss
+// carries the shape the real domain seam produces:
 // db.issueSQLRepositoryImpl.Get returns a bare sql.ErrNoRows and
 // issueUseCaseImpl.get wraps it with the id - never storage.ErrNotFound, which
 // is why every one of these commands used to print the raw driver sentinel.
@@ -32,6 +34,14 @@ func (s stubLookupIssueUC) GetIssue(_ context.Context, id string) (*types.Issue,
 
 func (s stubLookupIssueUC) GetWisp(_ context.Context, id string) (*types.Issue, error) {
 	return s.result(id)
+}
+
+func (s stubLookupIssueUC) SearchIssues(context.Context, string, types.IssueFilter) (domain.SearchPage, error) {
+	return domain.SearchPage{}, s.hardErr
+}
+
+func (s stubLookupIssueUC) SearchIssueIDs(context.Context, string, types.IssueFilter) ([]string, error) {
+	return nil, s.hardErr
 }
 
 func (s stubLookupIssueUC) result(id string) (*types.Issue, error) {
@@ -55,6 +65,12 @@ func (u lookupOnlyUOW) IssueUseCase() domain.IssueUseCase           { return u.i
 func (u lookupOnlyUOW) LabelUseCase() domain.LabelUseCase           { return nil }
 func (u lookupOnlyUOW) DependencyUseCase() domain.DependencyUseCase { return nil }
 func (u lookupOnlyUOW) CommentUseCase() domain.CommentUseCase       { return nil }
+func (u lookupOnlyUOW) ConfigUseCase() domain.ConfigUseCase         { return stubConfigUC{} }
+
+// stubConfigUC answers the resolver's prefix reads with an unset value.
+type stubConfigUC struct{ domain.ConfigUseCase }
+
+func (stubConfigUC) GetConfig(context.Context, string) (string, error) { return "", nil }
 
 type lookupOnlyProvider struct{ issues domain.IssueUseCase }
 

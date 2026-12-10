@@ -293,6 +293,7 @@ go_library(
         "promote_proxied_server.go",
         "prompt.go",
         "provenance.go",
+        "proxied_id_resolve.go",
         "proxied_maintenance.go",
         "proxied_server.go",
         "proxy_capability.go",

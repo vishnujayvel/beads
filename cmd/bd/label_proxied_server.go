@@ -14,9 +14,10 @@ import (
 	"github.com/steveyegge/beads/internal/workapi"
 )
 
-// resolveLabelTargetProxied is `bd label`'s exact-id lookup on the
+// resolveLabelTargetProxied is `bd label`'s id lookup on the
 // proxied-server route: the same issue-then-wisp resolution
-// workapi.GetIssueOrWisp gives every other proxied front door, with not-found
+// workapi.GetIssueOrWisp gives every other proxied front door, then, on a miss,
+// the direct route's partial-id rule (proxiedGetIssueOrWisp), with not-found
 // normalized to the shape the direct route's resolver produces.
 //
 // It is what is LEFT of this route's label plumbing. The four-way
@@ -32,7 +33,7 @@ func resolveLabelTargetProxied(ctx context.Context, id string) (string, error) {
 	}
 	defer uw.Close(ctx)
 
-	issue, _, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	issue, _, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 	if errors.Is(rerr, storage.ErrNotFound) {
 		return "", errors.New("not found")
 	}
@@ -177,7 +178,7 @@ func runLabelPropagateProxiedServer(ctx context.Context, args []string) error {
 		parentID string
 	)
 	err := uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
-		parent, _, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), args[0])
+		parent, _, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), args[0])
 		if errors.Is(rerr, storage.ErrNotFound) {
 			return "", fmt.Errorf("resolving parent %q: not found", args[0])
 		}
