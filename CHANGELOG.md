@@ -1693,6 +1693,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd create --metadata`, `bd update --metadata` and `bd update
+  --set-metadata` warn when a value is a JSON list or object stored as a
+  string.** A filing tool that pre-stringified a list, as in
+  `--metadata '{"files":"[\"docs/\"]"}'`, stored the text `["docs/"]`
+  where readers of `bd export` expect an array, and nothing said so.
+  `--set-metadata files=["a"]` stores text the same way, since it types
+  only null, booleans and numbers. The value is still stored as given; bd
+  now prints a warning on stderr naming the key and the `--metadata` form
+  that stores the list or object itself; `--quiet` silences it. Prose that
+  only starts with a bracket, such as `[WIP] notes`, is not valid JSON and
+  draws no warning. (#8641)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

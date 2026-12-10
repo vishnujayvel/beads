@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
+
+	"github.com/steveyegge/beads/internal/debug"
+	"github.com/steveyegge/beads/internal/ui"
 )
 
 // readMetadataFlag resolves a --metadata flag value (inline JSON, or
@@ -24,7 +28,8 @@ import (
 // not a restatement of the merge's rule.
 //
 // Values inside the object are opaque, so a string value that happens to look
-// like JSON is kept verbatim.
+// like JSON is kept verbatim; one that parses as a JSON array or object gets a
+// warning on stderr, since it is usually a pre-stringified container (GH#8641).
 func readMetadataFlag(value string) (json.RawMessage, error) {
 	metadataJSON := value
 	if strings.HasPrefix(value, "@") {
@@ -47,6 +52,7 @@ func readMetadataFlag(value string) (json.RawMessage, error) {
 	if err := json.Unmarshal([]byte(metadataJSON), &object); err != nil || object == nil {
 		return nil, fmt.Errorf(`invalid --metadata: must be a JSON object such as {"key":"value"}, got %s`, jsonKind(metadataJSON))
 	}
+	warnStringifiedMetadata(object)
 	return json.RawMessage(metadataJSON), nil
 }
 
@@ -75,4 +81,89 @@ func jsonKind(doc string) string {
 	default:
 		return "a JSON number"
 	}
+}
+
+// stringifiedContainerKind reports whether a metadata value is a JSON string
+// whose content is itself a JSON array or object, and names which. Prose that
+// merely starts with a bracket, such as "[WIP] notes", is not valid JSON and is
+// not reported.
+func stringifiedContainerKind(value json.RawMessage) (string, bool) {
+	var s string
+	if err := json.Unmarshal(value, &s); err != nil {
+		return "", false
+	}
+	return containerKindOfText(s)
+}
+
+// containerKindOfText reports whether text is a JSON array or object.
+func containerKindOfText(text string) (string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || !json.Valid([]byte(trimmed)) {
+		return "", false
+	}
+	switch trimmed[0] {
+	case '[':
+		return "array", true
+	case '{':
+		return "object", true
+	}
+	return "", false
+}
+
+// warnStringifiedMetadata warns, once per key and in key order, about each
+// --metadata value that is a string holding a JSON array or object. The value
+// is still stored as given; --quiet silences the warning for callers that
+// store JSON text on purpose.
+func warnStringifiedMetadata(object map[string]json.RawMessage) {
+	if debug.IsQuiet() {
+		return
+	}
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		kind, ok := stringifiedContainerKind(object[key])
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "%s --metadata %s: the JSON %s is stored as a string, not as an %s.\n", ui.RenderWarn("⚠"), jsonKey(key), kind, kind) //nolint:gosec // G705: stderr, not a browser context
+		fmt.Fprintf(os.Stderr, "  To store the %s itself, leave it unquoted: {%s: %s}\n", kind, jsonKey(key), containerPlaceholder(kind))            //nolint:gosec // G705: stderr, not a browser context
+	}
+}
+
+// warnStringifiedSetMetadata warns about each --set-metadata key=value whose
+// value is a JSON array or object: --set-metadata stores such a value as a
+// string, and only --metadata can store the container itself.
+func warnStringifiedSetMetadata(flags []string) {
+	if debug.IsQuiet() {
+		return
+	}
+	for _, flag := range flags {
+		key, value, ok := strings.Cut(flag, "=")
+		if !ok || key == "" {
+			continue
+		}
+		kind, isContainer := containerKindOfText(value)
+		if !isContainer {
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "%s --set-metadata %s: the JSON %s is stored as a string, not as an %s (--set-metadata keeps lists and objects as text).\n", ui.RenderWarn("⚠"), jsonKey(key), kind, kind) //nolint:gosec // G705: stderr, not a browser context
+		fmt.Fprintf(os.Stderr, "  To store the %s itself, use --metadata '{%s: %s}'\n", kind, jsonKey(key), containerPlaceholder(kind))                                                                   //nolint:gosec // G705: stderr, not a browser context
+	}
+}
+
+// jsonKey spells a metadata key as a JSON string, so the suggested object is
+// valid JSON whatever the key holds.
+func jsonKey(key string) string {
+	b, _ := json.Marshal(key)
+	return string(b)
+}
+
+func containerPlaceholder(kind string) string {
+	if kind == "array" {
+		return "[...]"
+	}
+	return "{...}"
 }

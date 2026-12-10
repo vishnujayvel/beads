@@ -272,6 +272,7 @@ func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, e
 	if (len(setMetadataFlags) > 0 || len(unsetMetadataFlags) > 0) && cmd.Flags().Changed("metadata") {
 		return nil, HandleErrorRespectJSON("cannot combine --metadata with --set-metadata or --unset-metadata")
 	}
+	warnStringifiedSetMetadata(setMetadataFlags)
 	in.setMetadata = setMetadataFlags
 	in.unsetMetadata = unsetMetadataFlags
 
