@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -48,9 +49,20 @@ WHEN TO USE POUR vs WISP:
 TIP: Formulas can specify phase:"vapor" to recommend wisp usage.
      If you pour a vapor-phase formula, you'll get a warning.
 
+ROOT TITLE AND DESCRIPTION:
+  When pouring a formula, a declared var named "title" becomes the root's
+  title and one named "desc" its description. Otherwise the root takes the
+  formula name and the formula description.
+
+PARENT:
+  --parent <id> makes the new root a child of <id>. The parent must exist
+  (full id), must not be a wisp and must not be part of a proto; otherwise
+  nothing is created.
+
 Examples:
   bd mol pour mol-feature --var name=auth    # Persistent feature work
-  bd mol pour mol-review --var pr=123        # Persistent code review`,
+  bd mol pour mol-review --var pr=123        # Persistent code review
+  bd mol pour mol-fix --parent bd-a3f8e9     # File the run under an existing bug`,
 	Args:          cobra.ExactArgs(1),
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -64,6 +76,7 @@ type pourInput struct {
 	assignee   string
 	attachArgs []string
 	attachType string
+	parentArg  string
 }
 
 func gatherPourInput(cmd *cobra.Command, args []string) pourInput {
@@ -73,6 +86,7 @@ func gatherPourInput(cmd *cobra.Command, args []string) pourInput {
 	in.assignee, _ = cmd.Flags().GetString("assignee")
 	in.attachArgs, _ = cmd.Flags().GetStringSlice("attach")
 	in.attachType, _ = cmd.Flags().GetString("attach-type")
+	in.parentArg, _ = cmd.Flags().GetString("parent")
 	return in
 }
 
@@ -181,6 +195,11 @@ func runPour(cmd *cobra.Command, args []string) error {
 		attachments = append(attachments, attachmentInfo{attachID, attachIssue, attachSubgraph})
 	}
 
+	parentID, err := resolvePourParent(ctx, store, in.parentArg)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+
 	vars = applyVariableDefaults(vars, subgraph)
 
 	var attachSubgraphs []*TemplateSubgraph
@@ -196,11 +215,11 @@ func runPour(cmd *cobra.Command, args []string) error {
 		for _, a := range attachments {
 			previews = append(previews, pourAttachPreview{title: a.issue.Title, steps: len(a.subgraph.Issues)})
 		}
-		renderPourDryRun(protoID, subgraph, vars, in.assignee, in.attachType, previews)
+		renderPourDryRun(protoID, subgraph, vars, in.assignee, parentID, in.attachType, previews)
 		return nil
 	}
 
-	result, err := spawnMolecule(ctx, store, subgraph, vars, in.assignee, currentActor(), false, types.IDPrefixMol)
+	result, err := spawnMoleculeWithOptions(ctx, store, subgraph, pourCloneOptions(vars, in.assignee, parentID))
 	if err != nil {
 		return HandleError("pouring proto: %v", err)
 	}
@@ -221,7 +240,108 @@ func runPour(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	return renderPourResult(result, totalAttached, len(attachments))
+	return renderPourResult(result, parentID, totalAttached, len(attachments))
+}
+
+// resolvePourParent resolves --parent exactly, as a write path should, and
+// returns "" when the flag is unset. It refuses a wisp, whose burn would leave
+// the persistent run pointing at a deleted parent, and anything inside a proto:
+// loadTemplateSubgraph walks a proto's whole subtree, so a run filed under any
+// member would be poured again with the proto.
+func resolvePourParent(ctx context.Context, r molReader, parentArg string) (string, error) {
+	if parentArg == "" {
+		return "", nil
+	}
+	parentID, err := utils.ResolvePartialIDExact(ctx, r, parentArg)
+	if err != nil {
+		return "", fmt.Errorf("resolving parent %s: %w", parentArg, err)
+	}
+	parent, err := r.GetIssue(ctx, parentID)
+	if err != nil {
+		return "", fmt.Errorf("loading parent %s: %w", parentID, err)
+	}
+	if parent == nil {
+		return "", fmt.Errorf("parent %s not found", parentID)
+	}
+	if parent.Ephemeral {
+		return "", fmt.Errorf("parent %s is a wisp; a persistent run cannot be filed under an ephemeral issue (use bd mol wisp for an ephemeral run)", parentID)
+	}
+	protoID, err := enclosingProto(ctx, r, parent)
+	if err != nil {
+		return "", err
+	}
+	if protoID != "" {
+		return "", fmt.Errorf("parent %s is part of proto %s; file the run under the issue the proto is for", parentID, protoID)
+	}
+	return parentID, nil
+}
+
+// enclosingProto returns the id of the first proto issue found at or above
+// issue, or "" when there is none. It walks up the links loadDescendants walks
+// down: parent-child edges, and the dotted-id parent of an issue that has no
+// parent-child edge (GH#2476).
+func enclosingProto(ctx context.Context, r molReader, issue *types.Issue) (string, error) {
+	visited := map[string]bool{}
+	queue := []*types.Issue{issue}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if visited[cur.ID] {
+			continue
+		}
+		visited[cur.ID] = true
+		if cur.IsTemplate || isProto(cur) {
+			return cur.ID, nil
+		}
+		parents, err := parentsOf(ctx, r, cur.ID)
+		if err != nil {
+			return "", err
+		}
+		queue = append(queue, parents...)
+	}
+	return "", nil
+}
+
+func parentsOf(ctx context.Context, r molReader, id string) ([]*types.Issue, error) {
+	deps, err := r.GetDependencyRecords(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading parents of %s: %w", id, err)
+	}
+	var ids []string
+	for _, d := range deps {
+		if d.Type == types.DepParentChild {
+			ids = append(ids, d.DependsOnID)
+		}
+	}
+	if len(ids) == 0 {
+		if _, dotted, depth := types.ParseHierarchicalID(id); depth > 0 {
+			ids = append(ids, dotted)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	parents, err := r.GetIssuesByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("loading parents of %s: %w", id, err)
+	}
+	return parents, nil
+}
+
+// pourCloneOptions builds the clone options both pour routes share; a parent
+// edge is added by cloneSubgraphInto inside the pour's transaction.
+func pourCloneOptions(vars map[string]string, assignee, parentID string) CloneOptions {
+	opts := CloneOptions{
+		Vars:     vars,
+		Assignee: assignee,
+		Actor:    currentActor(),
+		Prefix:   types.IDPrefixMol,
+	}
+	if parentID != "" {
+		opts.AttachToID = parentID
+		opts.AttachDepType = types.DepParentChild
+	}
+	return opts
 }
 
 func warnPourVaporFormula(protoArg string, varFlags []string) {
@@ -392,9 +512,13 @@ type pourAttachPreview struct {
 	steps int
 }
 
-func renderPourDryRun(protoID string, subgraph *TemplateSubgraph, vars map[string]string, assignee, attachType string, attachments []pourAttachPreview) {
+func renderPourDryRun(protoID string, subgraph *TemplateSubgraph, vars map[string]string, assignee, parentID, attachType string, attachments []pourAttachPreview) {
 	fmt.Printf("\nDry run: would pour %d issues from proto %s\n\n", len(subgraph.Issues), protoID)
-	fmt.Printf("Storage: permanent (.beads/)\n\n")
+	fmt.Printf("Storage: permanent (.beads/)\n")
+	if parentID != "" {
+		fmt.Printf("Parent: %s\n", parentID)
+	}
+	fmt.Printf("\n")
 	for _, issue := range subgraph.Issues {
 		newTitle := substituteVariables(issue.Title, vars)
 		suffix := ""
@@ -411,18 +535,22 @@ func renderPourDryRun(protoID string, subgraph *TemplateSubgraph, vars map[strin
 	}
 }
 
-func renderPourResult(result *InstantiateResult, totalAttached, attachCount int) error {
+func renderPourResult(result *InstantiateResult, parentID string, totalAttached, attachCount int) error {
 	if jsonOutput {
 		type pourResult struct {
 			*InstantiateResult
+			Parent   string `json:"parent,omitempty"`
 			Attached int    `json:"attached"`
 			Phase    string `json:"phase"`
 		}
-		return outputJSON(pourResult{result, totalAttached, "liquid"})
+		return outputJSON(pourResult{result, parentID, totalAttached, "liquid"})
 	}
 
 	fmt.Printf("%s Poured mol: created %d issues\n", ui.RenderPass("✓"), result.Created)
 	fmt.Printf("  Root issue: %s\n", result.NewEpicID)
+	if parentID != "" {
+		fmt.Printf("  Parent: %s\n", parentID)
+	}
 	fmt.Printf("  Phase: liquid (persistent in the issue database)\n")
 	if totalAttached > 0 {
 		fmt.Printf("  Attached: %d issues from %d protos\n", totalAttached, attachCount)
@@ -437,6 +565,7 @@ func init() {
 	pourCmd.Flags().String("assignee", "", "Assign the root issue to this agent/user")
 	pourCmd.Flags().StringSlice("attach", []string{}, "Proto to attach after spawning (repeatable)")
 	pourCmd.Flags().String("attach-type", types.BondTypeSequential, "Bond type for attachments: sequential, parallel, or conditional")
+	pourCmd.Flags().String("parent", "", "Existing issue to file the new root under (parent-child)")
 
 	molCmd.AddCommand(pourCmd)
 }

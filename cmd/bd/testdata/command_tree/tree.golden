@@ -5717,13 +5717,25 @@ bd mol pour
     | TIP: Formulas can specify phase:"vapor" to recommend wisp usage.
     |      If you pour a vapor-phase formula, you'll get a warning.
     |
+    | ROOT TITLE AND DESCRIPTION:
+    |   When pouring a formula, a declared var named "title" becomes the root's
+    |   title and one named "desc" its description. Otherwise the root takes the
+    |   formula name and the formula description.
+    |
+    | PARENT:
+    |   --parent <id> makes the new root a child of <id>. The parent must exist
+    |   (full id), must not be a wisp and must not be part of a proto; otherwise
+    |   nothing is created.
+    |
     | Examples:
     |   bd mol pour mol-feature --var name=auth    # Persistent feature work
     |   bd mol pour mol-review --var pr=123        # Persistent code review
+    |   bd mol pour mol-fix --parent bd-a3f8e9     # File the run under an existing bug
   flag --assignee type=string default="" usage="Assign the root issue to this agent/user"
   flag --attach type=stringSlice default="[]" usage="Proto to attach after spawning (repeatable)"
   flag --attach-type type=string default="sequential" usage="Bond type for attachments: sequential, parallel, or conditional"
   flag --dry-run type=bool default="false" usage="Preview what would be created"
+  flag --parent type=string default="" usage="Existing issue to file the new root under (parent-child)"
   flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the proto cannot consume is an error"
 
 bd mol progress

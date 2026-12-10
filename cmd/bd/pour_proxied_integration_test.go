@@ -106,4 +106,79 @@ func TestProxiedServerPour(t *testing.T) {
 			t.Errorf("expected no new issues from --dry-run: before=%d after=%d", len(before), len(after))
 		}
 	})
+
+	t.Run("parent_files_root_under_parent", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "poup")
+		proto := bdProxiedCreate(t, bd, p.dir, "Fix proto", "--type", "epic", "--label", "template")
+		bdProxiedCreate(t, bd, p.dir, "Reproduce", "--type", "task", "--parent", proto.ID)
+		attach := bdProxiedCreate(t, bd, p.dir, "Attach proto", "--type", "epic", "--label", "template")
+		bdProxiedCreate(t, bd, p.dir, "Attach step", "--type", "task", "--parent", attach.ID)
+		bug := bdProxiedCreate(t, bd, p.dir, "A bug", "--type", "bug")
+
+		before := bdProxiedListJSON(t, bd, p, "--all")
+		stdout, _, err := bdProxiedRunBuffers(t, bd, p.dir, "mol", "pour", proto.ID, "--parent", bug.ID, "--dry-run")
+		if err != nil {
+			t.Fatalf("bd mol pour --parent --dry-run: %v\n%s", err, stdout)
+		}
+		if !strings.Contains(stdout, "Parent: "+bug.ID) {
+			t.Errorf("dry-run output does not name the parent %s:\n%s", bug.ID, stdout)
+		}
+		if after := bdProxiedListJSON(t, bd, p, "--all"); len(after) != len(before) {
+			t.Errorf("dry-run wrote issues: before=%d after=%d", len(before), len(after))
+		}
+
+		out, err := bdProxiedRun(t, bd, p.dir, "mol", "pour", proto.ID, "--parent", bug.ID, "--attach", attach.ID, "--attach-type", "parallel", "--json")
+		if err != nil {
+			t.Fatalf("bd mol pour --parent --attach --json: %v\n%s", err, out)
+		}
+		var got struct {
+			NewEpicID string `json:"new_epic_id"`
+			Parent    string `json:"parent"`
+			Attached  int    `json:"attached"`
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("unmarshal: %v\n%s", err, out)
+		}
+		if got.Parent != bug.ID {
+			t.Errorf("json parent = %q, want %q", got.Parent, bug.ID)
+		}
+		if got.Attached != 2 {
+			t.Errorf("attached = %d, want 2", got.Attached)
+		}
+		children := bdProxiedListJSON(t, bd, p, "--parent", bug.ID, "--all")
+		if len(children) != 1 || children[0].ID != got.NewEpicID {
+			t.Fatalf("children of %s = %d issues, want only the poured root %s", bug.ID, len(children), got.NewEpicID)
+		}
+	})
+
+	t.Run("parent_refusals_write_nothing", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "poupr")
+		proto := bdProxiedCreate(t, bd, p.dir, "Fix proto", "--type", "epic", "--label", "template")
+		bdProxiedCreate(t, bd, p.dir, "Reproduce", "--type", "task", "--parent", proto.ID)
+		other := bdProxiedCreate(t, bd, p.dir, "Other proto", "--type", "epic", "--label", "template")
+		otherStep := bdProxiedCreate(t, bd, p.dir, "Other step", "--type", "task", "--parent", other.ID, "--no-inherit-labels")
+		bug := bdProxiedCreate(t, bd, p.dir, "A bug", "--type", "bug")
+
+		for _, tc := range []struct{ parent, want string }{
+			{"poupr-doesnotexist", "resolving parent poupr-doesnotexist"},
+			{bug.ID[:len(bug.ID)-1], "resolving parent"},
+			{other.ID, "part of proto " + other.ID},
+			{otherStep.ID, "part of proto " + other.ID},
+		} {
+			before := bdProxiedListJSON(t, bd, p, "--all")
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "mol", "pour", proto.ID, "--parent", tc.parent)
+			if err == nil {
+				t.Fatalf("bd mol pour --parent %s succeeded, want a refusal:\n%s", tc.parent, stdout)
+			}
+			if !strings.Contains(stdout+stderr, tc.want) {
+				t.Errorf("refusal = %q, want it to mention %q", stdout+stderr, tc.want)
+			}
+			after := bdProxiedListJSON(t, bd, p, "--all")
+			if len(after) != len(before) {
+				t.Errorf("refused pour wrote issues: before=%d after=%d", len(before), len(after))
+			}
+		}
+	})
 }

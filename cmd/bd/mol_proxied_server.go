@@ -18,6 +18,7 @@ import (
 
 type pourProxiedResult struct {
 	spawn         *InstantiateResult
+	parentID      string
 	totalAttached int
 	attachCount   int
 }
@@ -103,6 +104,11 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 			attachments = append(attachments, attachmentInfo{attachID, attachIssue, attachSubgraph})
 		}
 
+		parentID, err := resolvePourParent(ctx, w, in.parentArg)
+		if err != nil {
+			return pourProxiedResult{}, "", err
+		}
+
 		vars := applyVariableDefaults(vars, subgraph)
 
 		var attachSubgraphs []*TemplateSubgraph
@@ -118,16 +124,11 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 			for _, a := range attachments {
 				previews = append(previews, pourAttachPreview{title: a.issue.Title, steps: len(a.subgraph.Issues)})
 			}
-			renderPourDryRun(protoID, subgraph, vars, in.assignee, in.attachType, previews)
+			renderPourDryRun(protoID, subgraph, vars, in.assignee, parentID, in.attachType, previews)
 			return pourProxiedResult{}, "", nil
 		}
 
-		spawnResult, err := cloneSubgraphInto(ctx, w, subgraph, CloneOptions{
-			Vars:     vars,
-			Assignee: in.assignee,
-			Actor:    currentActor(),
-			Prefix:   types.IDPrefixMol,
-		})
+		spawnResult, err := cloneSubgraphInto(ctx, w, subgraph, pourCloneOptions(vars, in.assignee, parentID))
 		if err != nil {
 			return pourProxiedResult{}, "", fmt.Errorf("pouring proto: %w", err)
 		}
@@ -147,7 +148,7 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 			}
 		}
 
-		return pourProxiedResult{spawn: spawnResult, totalAttached: totalAttached, attachCount: len(attachments)},
+		return pourProxiedResult{spawn: spawnResult, parentID: parentID, totalAttached: totalAttached, attachCount: len(attachments)},
 			fmt.Sprintf("bd: mol pour %s", protoID), nil
 	})
 	if err != nil {
@@ -157,7 +158,7 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 		return nil
 	}
 
-	return renderPourResult(res.spawn, res.totalAttached, res.attachCount)
+	return renderPourResult(res.spawn, res.parentID, res.totalAttached, res.attachCount)
 }
 
 func runMolShowProxiedServer(ctx context.Context, arg string) error {
