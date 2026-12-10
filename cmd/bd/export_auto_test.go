@@ -407,6 +407,46 @@ func TestMaybeAutoExportExportsOnStateHashChange(t *testing.T) {
 	}
 }
 
+// TestMaybeAutoExportSkipsGlobal pins that a --global write never runs this
+// workspace's auto-export: the store is the shared beads_global database,
+// and exporting it would overwrite (or be refused by) the workspace's JSONL.
+// global-issues.jsonl is checked too, so a per-global export is not
+// reintroduced into the workspace's .beads/ by accident.
+func TestMaybeAutoExportSkipsGlobal(t *testing.T) {
+	initConfigForTest(t)
+	config.Set("export.auto", true)
+
+	saveAndRestoreGlobals(t)
+	oldGlobal := globalFlag
+	t.Cleanup(func() { globalFlag = oldGlobal })
+	globalFlag = true
+	fake := &fakeStateHashStore{stateHash: "global-hash-after-write"}
+	store = fake
+
+	dir := autoExportTestDir(t)
+	beadsDir := filepath.Join(dir, ".beads")
+	saveExportAutoState(beadsDir, &exportAutoState{
+		LastDoltCommit: "workspace-hash",
+		Timestamp:      time.Time{}, // zero: throttle window open
+	})
+
+	if err := maybeAutoExport(context.Background(), false); err != nil {
+		t.Fatalf("maybeAutoExport: %v", err)
+	}
+
+	if fake.stateHashCalls != 0 {
+		t.Fatalf("GetStateHash calls = %d, want 0 (--global must skip before reading the store)", fake.stateHashCalls)
+	}
+	if got := loadExportAutoState(beadsDir).LastDoltCommit; got != "workspace-hash" {
+		t.Fatalf("state LastDoltCommit = %q, want the workspace's %q untouched", got, "workspace-hash")
+	}
+	for _, name := range []string{"issues.jsonl", "global-issues.jsonl"} {
+		if _, err := os.Stat(filepath.Join(beadsDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("--global auto-export wrote %s, stat err=%v", name, err)
+		}
+	}
+}
+
 func TestMaybeAutoExportFallsBackToHeadCommit(t *testing.T) {
 	initConfigForTest(t)
 	config.Set("export.auto", true)

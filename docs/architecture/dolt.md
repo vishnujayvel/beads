@@ -446,7 +446,9 @@ bd list --global
 ```
 
 Every project on the shared server reads `beads_global`, so no command drops
-it.
+it. A `--global` write does not refresh the project's JSONL export
+(`export.auto`); export the global database explicitly with
+`bd --global export -o <file>`.
 
 #### Removing a project from the shared server
 

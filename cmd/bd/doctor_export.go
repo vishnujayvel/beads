@@ -129,7 +129,7 @@ func exportCoverageSamples(ids []string) []string {
 // runExportCoverageCheck implements `bd doctor --check=export`: it compares
 // in-scope store issue IDs against the IDs in the passive export file
 // resolved exactly like the auto-export writer resolves it (export.path
-// config, global default, .beads/issues.jsonl) — coverage only, prosecuted
+// config, else .beads/issues.jsonl) — coverage only, prosecuted
 // as a warning, never an error, so it stays composable in scripts
 // (GH#6955). Read-only even when combined with --fix/--clean: the store
 // opens read-only (openExportCheckStore), and the invocation also skips the

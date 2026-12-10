@@ -39,7 +39,8 @@ from an export were deleted, pruned, or simply never exported.
 ## Export Lag
 
 With `export.auto=true`, the export refreshes after eligible mutating
-commands, but `export.interval` (default `60s`) is only a *minimum* time
+commands (not after `--global` writes, which change the shared
+`beads_global` database rather than the project's), but `export.interval` (default `60s`) is only a *minimum* time
 between refreshes. It is not a staleness deadline: a write inside the window
 is skipped and exports only when a later eligible mutating command runs,
 or when you export explicitly. Without either, the file can lag the

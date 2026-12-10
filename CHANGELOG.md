@@ -1622,6 +1622,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `bd --global` write no longer runs the workspace's auto-export.** With
+  `export.auto` on, a write to the shared `beads_global` database exported
+  that database into the workspace's `.beads/issues.jsonl` (the
+  `global-issues.jsonl` fallback never applied, because `export.path`
+  has a default). On a fresh workspace the global issues landed in the
+  project's JSONL, and the project's next write then refused to export over
+  them; on a populated one every `--global` write printed a refusal that
+  suggested `bd init --from-jsonl`. `--global` writes now skip auto-export,
+  as auto-import already did. Explicit `bd --global export` and
+  `bd --global import` are unchanged.
+
 - **`bd mol burn <wisp-molecule>` works on a workspace connected to a remote
   `bd serve` (`bd connect`).** It failed with `operation "RunInTransaction"
   not supported by the http backend`, because the wisps were deleted inside a
