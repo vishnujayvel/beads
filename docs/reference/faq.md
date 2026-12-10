@@ -65,6 +65,16 @@ opt-out: `DO_NOT_TRACK=1` opts out, while a falsey or empty value
 `bd metrics` preference instead of forcing metrics back on. `BD_DISABLE_METRICS`
 is the bidirectional override and takes precedence when both are set.
 
+A project can turn metrics off for every `bd` run in its workspace by adding
+`metrics.disabled: true` to its `.beads/config.yaml` (or `.beads/config.local.yaml`).
+This setting can only turn metrics off: it outranks every user setting and
+environment variable, `BD_DISABLE_METRICS=0` included, while `false` or no value
+leaves the choice to each user. bd reads it from the workspace a run works in
+(`-C`, `--db`, `BEADS_DB`, `BEADS_DIR` or discovery), and from a `.beads` that
+redirects there. A project can never turn metrics on or change where they are
+sent. `bd config set metrics.disabled` writes the user config,
+so edit the project file directly.
+
 ## Architecture
 
 ### Why Dolt instead of plain SQLite or flat files?

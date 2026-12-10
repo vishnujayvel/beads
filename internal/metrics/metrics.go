@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/dolthub/eventkit"
@@ -28,12 +29,20 @@ const (
 )
 
 var (
-	enabled  bool
+	// enabled is atomic because the collector's goroutines read it while
+	// Disable may write it.
+	enabled  atomic.Bool
 	endpoint string
 )
 
 func Enabled() bool {
-	return enabled
+	return enabled.Load()
+}
+
+// Disable turns metrics off for the rest of this run. The collector checks it
+// before adding each event, so nothing added afterwards is queued or sent.
+func Disable() {
+	enabled.Store(false)
 }
 
 func Endpoint() string {
@@ -49,7 +58,7 @@ func DataDir() (string, error) {
 }
 
 func Init(version string, enable bool, metricsEndpoint string) (func(context.Context), error) {
-	enabled = enable
+	enabled.Store(enable)
 	endpoint = metricsEndpoint
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
@@ -61,7 +70,7 @@ func Init(version string, enable bool, metricsEndpoint string) (func(context.Con
 	// never emits an event that would carry it. The placeholder below is inert
 	// — NullEmitter drops everything and WithDisabled gates emission anyway.
 	distinctID := "disabled"
-	if enabled {
+	if enable {
 		dir, err := DataDir()
 		if err != nil {
 			return func(context.Context) {}, fmt.Errorf("metrics: resolve data dir: %w", err)
@@ -78,7 +87,7 @@ func Init(version string, enable bool, metricsEndpoint string) (func(context.Con
 		eventkit.WithDistinctID(distinctID),
 		eventkit.WithAppName(AppName),
 		eventkit.WithAppVersion(version),
-		eventkit.WithDisabled(func() bool { return !enabled }),
+		eventkit.WithDisabled(func() bool { return !enabled.Load() }),
 	)
 	eventkit.SetGlobal(c)
 

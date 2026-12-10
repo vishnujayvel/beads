@@ -510,3 +510,191 @@ func TestWarnIfMetricsEnvOverrideNamesActiveVar(t *testing.T) {
 		}
 	})
 }
+
+// writeMetricsTestConfig writes body to dir/config.yaml, creating dir.
+func writeMetricsTestConfig(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s/config.yaml: %v", dir, err)
+	}
+}
+
+// setupProjectMetricsTest isolates HOME, the user config (metrics on), the
+// metrics env vars, the workspace selection and the opt-out state.
+func setupProjectMetricsTest(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("BEADS_TEST_IGNORE_REPO_CONFIG", "1")
+	isolateBeadsDirForTest(t)
+	for _, key := range []string{metrics.EnvDisableMetrics, metrics.EnvDoNotTrack, "BEADS_DB", "BD_DB"} {
+		if orig, ok := os.LookupEnv(key); ok {
+			_ = os.Unsetenv(key)
+			t.Cleanup(func() { _ = os.Setenv(key, orig) })
+		}
+	}
+	origChangeDir, origDBPath, origOptOut := changeDir, dbPath, projectMetricsOptOut
+	t.Cleanup(func() { changeDir, dbPath, projectMetricsOptOut = origChangeDir, origDBPath, origOptOut })
+	changeDir, dbPath = "", ""
+	writeMetricsTestConfig(t, filepath.Join(home, ".config", "bd"), "metrics.disabled: false\n")
+	config.ResetForTesting()
+	t.Cleanup(config.ResetForTesting)
+}
+
+// metricsEnabledForTestRun re-reads config from the current directory and
+// environment and returns resolveMetricsEnabled for a run of `bd list`.
+func metricsEnabledForTestRun(t *testing.T) bool {
+	t.Helper()
+	config.ResetForTesting()
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	refreshProjectMetricsOptOut(&cobra.Command{Use: "list"})
+	return resolveMetricsEnabled()
+}
+
+// TestResolveMetricsHonorsProjectOptOut pins GH#8622: a project's
+// metrics.disabled: true turns metrics off whatever the user's config or
+// environment says, and a project's false never turns them on.
+func TestResolveMetricsHonorsProjectOptOut(t *testing.T) {
+	cases := []struct {
+		name        string
+		userCfg     string
+		projectCfg  string
+		disableEnv  *string
+		wantEnabled bool
+	}{
+		{name: "project true, user on", userCfg: "metrics.disabled: false\n", projectCfg: "metrics:\n  disabled: true\n"},
+		{name: "project true, user off", userCfg: "metrics.disabled: true\n", projectCfg: "metrics.disabled: true\n"},
+		{name: "project true outranks BD_DISABLE_METRICS=0", userCfg: "metrics.disabled: false\n", projectCfg: "metrics.disabled: true\n", disableEnv: strPtr("0")},
+		{name: "project false, user on", userCfg: "metrics.disabled: false\n", projectCfg: "metrics.disabled: false\n", wantEnabled: true},
+		{name: "project unset, user on", userCfg: "metrics.disabled: false\n", projectCfg: "issue-prefix: bd\n", wantEnabled: true},
+		{name: "project false, user off", userCfg: "metrics.disabled: true\n", projectCfg: "metrics.disabled: false\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProjectMetricsTest(t)
+			writeMetricsTestConfig(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "bd"), tc.userCfg)
+			projectBeadsDir := filepath.Join(t.TempDir(), ".beads")
+			writeMetricsTestConfig(t, projectBeadsDir, tc.projectCfg)
+			t.Setenv("BEADS_DIR", projectBeadsDir)
+			if tc.disableEnv != nil {
+				t.Setenv(metrics.EnvDisableMetrics, *tc.disableEnv)
+			}
+			if got := metricsEnabledForTestRun(t); got != tc.wantEnabled {
+				t.Errorf("resolveMetricsEnabled() = %v, want %v", got, tc.wantEnabled)
+			}
+		})
+	}
+}
+
+// TestProjectMetricsOptOutFollowsSelectedWorkspace pins that the opt-out is
+// read from the workspace the run selects, before the first-run notice and
+// metrics start: -C replaces the working directory's workspace, BEADS_DB
+// selects one, and a .beads/redirect source's own opt-out counts too.
+func TestProjectMetricsOptOutFollowsSelectedWorkspace(t *testing.T) {
+	const optOut = "metrics.disabled: true\n"
+	const plain = "issue-prefix: bd\n"
+	redirectTo := func(t *testing.T, source, target string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(source, ".beads", "redirect"), []byte(filepath.Join(target, ".beads")+"\n"), 0o600); err != nil {
+			t.Fatalf("write redirect: %v", err)
+		}
+	}
+	cases := []struct {
+		name        string
+		setup       func(t *testing.T) (cwd string)
+		wantEnabled bool
+	}{
+		{name: "-C into an opted-out workspace", setup: func(t *testing.T) string {
+			target := t.TempDir()
+			writeMetricsTestConfig(t, filepath.Join(target, ".beads"), optOut)
+			changeDir = target
+			return t.TempDir()
+		}},
+		{name: "-C away from an opted-out working directory", wantEnabled: true, setup: func(t *testing.T) string {
+			cwd, target := t.TempDir(), t.TempDir()
+			writeMetricsTestConfig(t, filepath.Join(cwd, ".beads"), optOut)
+			writeMetricsTestConfig(t, filepath.Join(target, ".beads"), plain)
+			changeDir = target
+			return cwd
+		}},
+		{name: "-C into an opted-out redirect source", setup: func(t *testing.T) string {
+			source, target := t.TempDir(), t.TempDir()
+			writeMetricsTestConfig(t, filepath.Join(source, ".beads"), optOut)
+			writeMetricsTestConfig(t, filepath.Join(target, ".beads"), plain)
+			redirectTo(t, source, target)
+			changeDir = source
+			return t.TempDir()
+		}},
+		{name: "working directory redirects to an opted-out workspace", setup: func(t *testing.T) string {
+			source, target := t.TempDir(), t.TempDir()
+			if err := os.MkdirAll(filepath.Join(source, ".beads"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeMetricsTestConfig(t, filepath.Join(target, ".beads"), optOut)
+			redirectTo(t, source, target)
+			return source
+		}},
+		{name: "working directory is an opted-out redirect source", setup: func(t *testing.T) string {
+			source, target := t.TempDir(), t.TempDir()
+			writeMetricsTestConfig(t, filepath.Join(source, ".beads"), optOut)
+			writeMetricsTestConfig(t, filepath.Join(target, ".beads"), plain)
+			redirectTo(t, source, target)
+			return source
+		}},
+		{name: "BEADS_DB selects an opted-out workspace", setup: func(t *testing.T) string {
+			target := t.TempDir()
+			writeMetricsTestConfig(t, filepath.Join(target, ".beads"), optOut)
+			t.Setenv("BEADS_DB", filepath.Join(target, ".beads", "embeddeddolt"))
+			return t.TempDir()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProjectMetricsTest(t)
+			t.Chdir(tc.setup(t))
+			if got := metricsEnabledForTestRun(t); got != tc.wantEnabled {
+				t.Errorf("resolveMetricsEnabled() = %v, want %v", got, tc.wantEnabled)
+			}
+			if got := metricsEnabledAfterBootstrap(); got && !tc.wantEnabled {
+				t.Errorf("metricsEnabledAfterBootstrap() = true, so the first-run notice would show")
+			}
+		})
+	}
+}
+
+// TestPrepareSelectedCommandContextAppliesProjectOptOut pins that a workspace
+// selected after metrics were initialized still turns them off before any
+// command queues an event.
+func TestPrepareSelectedCommandContextAppliesProjectOptOut(t *testing.T) {
+	setupProjectMetricsTest(t)
+	t.Setenv(metrics.EnvDisableEventFlush, "1")
+	origServer, origProxied := serverMode, proxiedServerMode
+	t.Cleanup(func() { serverMode, proxiedServerMode = origServer, origProxied })
+	if orig, ok := os.LookupEnv("BEADS_DOLT_SERVER_DATABASE"); ok {
+		t.Cleanup(func() { _ = os.Setenv("BEADS_DOLT_SERVER_DATABASE", orig) })
+	} else {
+		t.Cleanup(func() { _ = os.Unsetenv("BEADS_DOLT_SERVER_DATABASE") })
+	}
+	selected := filepath.Join(t.TempDir(), ".beads")
+	writeMetricsTestConfig(t, selected, "metrics.disabled: true\n")
+
+	if _, err := metrics.Init("0.0.0-test", true, ""); err != nil {
+		t.Fatalf("metrics.Init: %v", err)
+	}
+	t.Cleanup(func() { _, _ = metrics.Init("0.0.0-test", false, "") })
+
+	prepareSelectedCommandContext(selected, false)
+	if metrics.Enabled() {
+		t.Errorf("metrics.Enabled() = true after selecting a workspace with metrics.disabled: true")
+	}
+	if resolveMetricsEnabled() {
+		t.Errorf("resolveMetricsEnabled() = true after selecting a workspace with metrics.disabled: true")
+	}
+}

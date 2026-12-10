@@ -359,3 +359,29 @@ func TestRunSendMetricsPrunesUnderFlushDeadline(t *testing.T) {
 		t.Errorf("prune context budget = %v, want (0, %v]", budget, flushTimeout)
 	}
 }
+
+// TestDisableAfterInitQueuesNothing pins that Disable, called after an enabled
+// Init, stops every later event from reaching the on-disk queue.
+func TestDisableAfterInitQueuesNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(EnvDisableEventFlush, "1")
+
+	closeFn, err := Init("0.0.0-test", true, "")
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	Disable()
+	if Enabled() {
+		t.Fatalf("Enabled() = true after Disable, want false")
+	}
+	Global().CloseEventAndAdd(NewCommandEvent("list"))
+	closeFn(context.Background())
+
+	entries, _ := os.ReadDir(filepath.Join(home, ".beads", "eventsData"))
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".evtq" {
+			t.Fatalf("Disable left a queued event behind: %s", e.Name())
+		}
+	}
+}

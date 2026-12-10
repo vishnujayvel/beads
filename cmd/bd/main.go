@@ -977,6 +977,13 @@ func prepareSelectedCommandContext(beadsDir string, loadEnv bool) {
 	if err := config.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to reinitialize config for selected beads dir: %v\n", err)
 	}
+	// The selected workspace can differ from the one metrics were initialized
+	// for (BEADS_DB, a .beads/.env selector), so its opt-out is checked again
+	// before any command queues an event.
+	if config.MetricsDisabledByProject(beadsDir) {
+		projectMetricsOptOut = true
+		metrics.Disable()
+	}
 	config.CheckBeadsDirPermissions(beadsDir)
 	if err := loadServerModeFromBeadsDir(beadsDir); err != nil {
 		// Warn, don't fatal: the commands workspace admission exempts,
@@ -1421,6 +1428,7 @@ var rootCmd = &cobra.Command{
 		// span.
 		initTelemetry(rootCtx, Version)
 
+		refreshProjectMetricsOptOut(cmd)
 		bootstrapAndInitMetrics(cmd.Name())
 
 		if cmd.Name() == metrics.SendMetricsSubcommand {
@@ -3200,6 +3208,12 @@ func bootstrapMetricsUserConfig(cmdName string) {
 }
 
 func resolveMetricsEnabled() bool {
+	// A project's metrics.disabled: true is disable-only and outranks every
+	// other source, BD_DISABLE_METRICS included, so one committed line covers
+	// every run in the workspace (GH#8622).
+	if projectMetricsOptOut {
+		return false
+	}
 	if v, ok := os.LookupEnv(metrics.EnvDisableMetrics); ok {
 		return !envTruthyValue(v)
 	}
@@ -3216,6 +3230,44 @@ func resolveMetricsEnabled() bool {
 	// repository's .beads/config.yaml (highest viper precedence) could re-enable
 	// metrics for a user who ran `bd metrics off`.
 	return !config.MetricsDisabledByUserConfig()
+}
+
+// projectMetricsOptOut records, once per run, whether the workspace the run
+// works in sets metrics.disabled: true (config.MetricsDisabledByProject).
+var projectMetricsOptOut bool
+
+// refreshProjectMetricsOptOut sets projectMetricsOptOut for this run, before
+// metrics start, the first-run notice and the user-config bootstrap. The
+// flusher is exempt because it uploads what other workspaces queued, and shell
+// completion because it queues nothing and must stay fast.
+func refreshProjectMetricsOptOut(cmd *cobra.Command) {
+	projectMetricsOptOut = false
+	switch cmd.Name() {
+	case metrics.SendMetricsSubcommand, cobra.ShellCompRequestCmd:
+		return
+	}
+	projectMetricsOptOut = slices.ContainsFunc(metricsWorkspaceDirs(cmd), config.MetricsDisabledByProject)
+}
+
+// metricsWorkspaceDirs lists the .beads directories whose config can turn
+// metrics off for this run: the workspace the run selects (the -C target,
+// otherwise --db, BEADS_DB, BEADS_DIR or discovery) and, when it was reached
+// through a .beads/redirect, the redirecting directory as well.
+func metricsWorkspaceDirs(cmd *cobra.Command) []string {
+	if strings.TrimSpace(changeDir) != "" {
+		abs, err := filepath.Abs(changeDir)
+		if err != nil {
+			return nil
+		}
+		info := beads.GetRedirectInfoFrom(abs)
+		return []string{info.LocalDir, info.TargetDir}
+	}
+	selected := selectedNoDBBeadsDir(cmd)
+	info := beads.GetDiscoveredRedirectInfo()
+	if info.IsRedirected && selected != "" && utils.CanonicalizePath(info.TargetDir) == utils.CanonicalizePath(selected) {
+		return []string{info.LocalDir, selected}
+	}
+	return []string{selected}
 }
 
 // metricsEnabledAfterBootstrap is the metrics consent for a run once the

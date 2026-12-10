@@ -34,7 +34,10 @@ any user-supplied text.
   bd metrics            show the current status and what is collected
   bd metrics on         turn metrics on
   bd metrics off        turn metrics off
-  bd metrics example    show real examples of the events bd sends`,
+  bd metrics example    show real examples of the events bd sends
+
+A project can turn metrics off for every bd run in its workspace with
+metrics.disabled: true in .beads/config.yaml. It can never turn them on.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,9 +68,16 @@ var metricsOnCmd = &cobra.Command{
 			return HandleError("failed to update metrics setting: %v", err)
 		}
 		out := cmd.OutOrStdout()
-		fmt.Fprintln(out, "✓ Anonymous usage metrics are now ON. Thank you — this genuinely helps us make bd better!")
+		if projectMetricsOptOut {
+			fmt.Fprintln(out, "Your anonymous usage metrics setting is now ON, but this project keeps them off here.")
+		} else {
+			fmt.Fprintln(out, "✓ Anonymous usage metrics are now ON. Thank you — this genuinely helps us make bd better!")
+		}
 		fmt.Fprintln(out, "   See what's sent with `bd metrics example`, or turn it off again with `bd metrics off`.")
 		warnIfMetricsEnvOverride(cmd, false)
+		if projectMetricsOptOut {
+			fmt.Fprintln(cmd.ErrOrStderr(), "\n"+projectMetricsOffNote)
+		}
 		return nil
 	},
 }
@@ -137,6 +147,11 @@ func metricsEnabledByConfig() bool {
 	return !config.MetricsDisabledByUserConfig()
 }
 
+// projectMetricsOffNote tells the user why metrics stay off in this workspace
+// whatever their own setting says.
+const projectMetricsOffNote = "Note: this project's .beads config sets metrics.disabled: true, which keeps\n" +
+	"      metrics off for every bd run in this workspace, whatever your own setting is."
+
 // metricsEnvOverride returns the metrics opt-out env var in effect for this
 // shell, if any, preferring BD_DISABLE_METRICS over its DO_NOT_TRACK alias.
 // BD_DISABLE_METRICS is a bidirectional override, so it counts whenever it is
@@ -186,10 +201,17 @@ func runMetricsStatus(cmd *cobra.Command) {
 	fmt.Fprintln(out, "helping make bd better.")
 	fmt.Fprintf(out, "\nWhere it goes: %s\n", resolveMetricsEndpoint())
 	fmt.Fprintln(out, "\n  See real examples:  bd metrics example")
-	if effective {
+	switch {
+	case projectMetricsOptOut:
+	case effective:
 		fmt.Fprintln(out, "  Turn off:           bd metrics off")
-	} else {
+	default:
 		fmt.Fprintln(out, "  Turn on:            bd metrics on")
+	}
+
+	if projectMetricsOptOut {
+		fmt.Fprintln(cmd.ErrOrStderr(), "\n"+projectMetricsOffNote)
+		return
 	}
 
 	// Surface the env override if it disagrees with the saved config.

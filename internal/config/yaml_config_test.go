@@ -2269,3 +2269,44 @@ func TestManageKeysAreYamlOnlyAndValidated(t *testing.T) {
 		t.Fatalf("hooks.manage written by SetYamlConfigInDir is not read back:\n%s", data)
 	}
 }
+
+// TestMetricsDisabledByProject pins that a workspace's metrics.disabled can
+// only turn metrics off: true in either the tracked or the local file wins, and
+// false, absent or unparseable values change nothing.
+func TestMetricsDisabledByProject(t *testing.T) {
+	tests := []struct {
+		name    string
+		tracked string
+		local   string
+		want    bool
+	}{
+		{name: "no config files"},
+		{name: "key absent", tracked: "issue-prefix: bd\n"},
+		{name: "nested true", tracked: "metrics:\n  disabled: true\n", want: true},
+		{name: "flat true", tracked: "metrics.disabled: true\n", want: true},
+		{name: "false", tracked: "metrics.disabled: false\n"},
+		{name: "not a bool", tracked: "metrics.disabled: sometimes\n"},
+		{name: "unparseable yaml", tracked: "metrics: [disabled\n"},
+		{name: "local true over tracked false", tracked: "metrics.disabled: false\n", local: "metrics.disabled: true\n", want: true},
+		{name: "local false cannot undo tracked true", tracked: "metrics.disabled: true\n", local: "metrics.disabled: false\n", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			beadsDir := t.TempDir()
+			for name, body := range map[string]string{ProjectConfigFileName: tt.tracked, LocalConfigFileName: tt.local} {
+				if body == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(beadsDir, name), []byte(body), 0o600); err != nil {
+					t.Fatalf("write %s: %v", name, err)
+				}
+			}
+			if got := MetricsDisabledByProject(beadsDir); got != tt.want {
+				t.Errorf("MetricsDisabledByProject() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if MetricsDisabledByProject("") {
+		t.Errorf("MetricsDisabledByProject(\"\") = true, want false")
+	}
+}

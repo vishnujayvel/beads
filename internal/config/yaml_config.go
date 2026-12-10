@@ -706,6 +706,28 @@ func MetricsDisabledByUserConfig() bool {
 	return disabled
 }
 
+// MetricsDisabledByProject reports whether the workspace whose .beads
+// directory is beadsDir sets metrics.disabled: true in its config.yaml or
+// config.local.yaml. The project setting can only turn metrics off: false,
+// absent, unreadable or unparseable values read as "not disabled", and either
+// file saying true is enough, so a machine-local file cannot undo a committed
+// opt-out.
+func MetricsDisabledByProject(beadsDir string) bool {
+	if beadsDir == "" {
+		return false
+	}
+	for _, name := range []string{ProjectConfigFileName, LocalConfigFileName} {
+		raw, ok := readYamlValueAtPath(filepath.Join(beadsDir, name), "metrics.disabled")
+		if !ok {
+			continue
+		}
+		if disabled, _ := ParseUserConfigBool(raw); disabled {
+			return true
+		}
+	}
+	return false
+}
+
 // UserConfigSetsBoolKey reports whether the user-global config.yaml bd reads
 // holds key with a value ParseUserConfigBool accepts. An absent file, an
 // unreadable or malformed one, an absent or commented-out key, and a value
