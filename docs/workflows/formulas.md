@@ -239,7 +239,17 @@ title = "Security scan before {step.title}"
 
 Formulas are searched in order:
 1. `.beads/formulas/` (project-level)
-2. `~/.beads/formulas/` (user-level)
+2. Each directory listed in `BD_FORMULA_PATH`, separated like `PATH` (`:` on
+   Unix, `;` on Windows). Entries must be absolute paths; relative ones are
+   ignored. These directories also accept `<name>.toml` when the file sets
+   `formula = "<name>"`, and it wins over `<name>.formula.toml` and
+   `<name>.formula.json` there. bd only
+   reads formulas from them: `bd formula convert` and `bd mol distill` do not
+   write there unless you give an explicit path.
+3. `~/.beads/formulas/` (user-level)
+4. `$GT_ROOT/.beads/formulas/`, when `GT_ROOT` is set
+
+`BD_FORMULA_PATH` may also be set in `.beads/.env`.
 
 `bd formula list` shows everything visible on the search paths.
 

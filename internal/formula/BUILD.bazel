@@ -30,6 +30,7 @@ go_test(
         "condition_test.go",
         "controlflow_test.go",
         "expand_test.go",
+        "formula_path_test.go",
         "intent_test.go",
         "parser_test.go",
         "range_test.go",

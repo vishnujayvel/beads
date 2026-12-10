@@ -261,11 +261,9 @@ func sanitizeFormulaName(title string) string {
 
 // findWritableFormulaDir finds the first writable formula directory
 func findWritableFormulaDir(formulaName string) string {
-	searchPaths := getFormulaSearchPaths()
-	readOnlyDir := readOnlyFormulaDir()
-	for _, dir := range searchPaths {
-		// Never probe or write the GT_ROOT directory a project .env named.
-		if dir == readOnlyDir {
+	for _, dir := range getFormulaSearchPaths() {
+		// Never probe or write a directory bd may only read from.
+		if reason, _ := formulaDirWriteRefusal(dir); reason != "" {
 			continue
 		}
 		// Try to create the directory if it doesn't exist

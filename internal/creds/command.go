@@ -154,6 +154,12 @@ var AllowedOrchestratorEnvKeys = []string{
 // are admitted: the broader DOLT_* namespace is deliberately excluded (see
 // AllowedDoltEnvKeys) and non-prefixed keys are refused so child git/dolt/ssh
 // processes cannot inherit GIT_*, SSH_*, LD_*, or DYLD_* hooks.
+//
+// BD_FORMULA_PATH is admitted as an ordinary BD_* key. A committed value adds
+// formula directories bd reads, searched after the project's own
+// .beads/formulas, which whoever writes the .env already controls and which
+// shadows them. bd never writes or deletes formula files in those directories
+// by discovery (formula convert, mol distill).
 func AllowedProjectEnvKey(key string) (bool, string) {
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	if upper == "" {

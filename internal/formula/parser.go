@@ -26,7 +26,133 @@ const (
 	FormulaExtTOML = ".formula.toml"
 	FormulaExtJSON = ".formula.json"
 	FormulaExt     = FormulaExtJSON // Legacy alias for backwards compatibility
+
+	// FormulaExtPlainTOML is the bare <name>.toml spelling, accepted only in
+	// FormulaPathEnv directories (see FormulaFiles).
+	FormulaExtPlainTOML = ".toml"
 )
+
+// FormulaPathEnv names the environment variable that lists extra formula
+// directories, separated like PATH. They are searched after the project and
+// checkout directories and before ~/.beads/formulas.
+const FormulaPathEnv = "BD_FORMULA_PATH"
+
+// FormulaPathDirs returns the absolute directories FormulaPathEnv names, in
+// order, cleaned and de-duplicated. Relative entries are ignored: the value
+// may come from a .beads/.env file, where the working directory says nothing
+// about what the entry meant.
+func FormulaPathDirs() []string {
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, entry := range filepath.SplitList(os.Getenv(FormulaPathEnv)) {
+		if !filepath.IsAbs(entry) {
+			continue
+		}
+		dir := filepath.Clean(entry)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
+// plainTOMLDirs returns FormulaPathOnlySearchPaths as a set. Listing the
+// project or checkout directory in FormulaPathEnv does not change its rules.
+func plainTOMLDirs() map[string]bool {
+	set := make(map[string]bool)
+	for _, dir := range FormulaPathOnlySearchPaths() {
+		set[dir] = true
+	}
+	return set
+}
+
+func formulaExtensions(plainTOML bool) []string {
+	if plainTOML {
+		return []string{FormulaExtPlainTOML, FormulaExtTOML, FormulaExtJSON}
+	}
+	return []string{FormulaExtTOML, FormulaExtJSON}
+}
+
+// formulaFileStem returns the formula name a file name spells, or ok=false.
+// The infixed extensions are tried first: "x.formula.toml" names "x".
+func formulaFileStem(file string, plainTOML bool) (name string, ok bool) {
+	for _, ext := range formulaExtensions(false) {
+		if stem := strings.TrimSuffix(file, ext); stem != file && stem != "" {
+			return stem, true
+		}
+	}
+	if stem := strings.TrimSuffix(file, FormulaExtPlainTOML); plainTOML && stem != file && stem != "" {
+		return stem, true
+	}
+	return "", false
+}
+
+// declaresFormula reports whether the TOML file at path sets formula = name.
+// A pack directory holds other TOML files (pack.toml and the like); only one
+// naming itself is a formula.
+func declaresFormula(path, name string) bool {
+	var head struct {
+		Formula string `toml:"formula"`
+	}
+	if _, err := toml.DecodeFile(path, &head); err != nil {
+		return false
+	}
+	return head.Formula == name
+}
+
+// findFormulaFile returns the file that provides formula name in dir, trying
+// formulaExtensions(plainTOML) in order, or "" when there is none.
+func findFormulaFile(dir, name string, plainTOML bool) string {
+	for _, ext := range formulaExtensions(plainTOML) {
+		path := filepath.Join(dir, name+ext)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if ext == FormulaExtPlainTOML && !declaresFormula(path, name) {
+			continue
+		}
+		return path
+	}
+	return ""
+}
+
+// FormulaFiles returns the formula files in dir: every *.formula.toml and
+// *.formula.json. A FormulaPathEnv directory that is its own search path also
+// holds <name>.toml files that set formula = "<name>"; there each name yields
+// one file, the one a lookup by name picks (<name>.toml, then
+// <name>.formula.toml, then <name>.formula.json).
+func FormulaFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	plainTOML := plainTOMLDirs()[dir]
+	var files []string
+	seen := make(map[string]bool)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name, ok := formulaFileStem(entry.Name(), plainTOML)
+		if !ok {
+			continue
+		}
+		if !plainTOML {
+			files = append(files, filepath.Join(dir, entry.Name()))
+			continue
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if path := findFormulaFile(dir, name, true); path != "" {
+			files = append(files, path)
+		}
+	}
+	return files, nil
+}
 
 // Parser handles loading and resolving formulas.
 //
@@ -71,8 +197,7 @@ func NewParser(searchPaths ...string) *Parser {
 // the command surface. If no beads project is resolved, fall back to cwd/.beads
 // so formula registries can still be used before a project is initialized.
 func DefaultSearchPaths() []string {
-	paths, _ := defaultSearchPaths()
-	return paths
+	return defaultSearchPaths().paths
 }
 
 // OrchestratorOnlySearchPath returns $GT_ROOT/.beads/formulas when GT_ROOT is
@@ -83,21 +208,36 @@ func DefaultSearchPaths() []string {
 // directory, which may be off limits for writes depending on where GT_ROOT
 // came from.
 func OrchestratorOnlySearchPath() string {
-	_, orchestratorDir := defaultSearchPaths()
-	return orchestratorDir
+	return defaultSearchPaths().orchestratorDir
 }
 
-func defaultSearchPaths() (paths []string, orchestratorDir string) {
+// FormulaPathOnlySearchPaths returns the FormulaPathEnv directories that are
+// their own entries in DefaultSearchPaths, i.e. not also the project or
+// checkout formula directory. Commands that write formula files treat them as
+// read-only: they are directories bd was told to read from, and a project
+// .beads/.env may name them.
+func FormulaPathOnlySearchPaths() []string {
+	return defaultSearchPaths().formulaPathDirs
+}
+
+type searchPathSet struct {
+	paths           []string
+	orchestratorDir string
+	formulaPathDirs []string
+}
+
+func defaultSearchPaths() searchPathSet {
+	var set searchPathSet
 	addPath := func(path string) bool {
 		if path == "" {
 			return false
 		}
-		for _, existing := range paths {
+		for _, existing := range set.paths {
 			if existing == path {
 				return false
 			}
 		}
-		paths = append(paths, path)
+		set.paths = append(set.paths, path)
 		return true
 	}
 
@@ -118,6 +258,14 @@ func defaultSearchPaths() (paths []string, orchestratorDir string) {
 		addPath(filepath.Join(checkoutRoot, ".beads", "formulas"))
 	}
 
+	// Caller-listed formula directories (BD_FORMULA_PATH), e.g. an
+	// orchestrator's pack directories.
+	for _, dir := range FormulaPathDirs() {
+		if addPath(dir) {
+			set.formulaPathDirs = append(set.formulaPathDirs, dir)
+		}
+	}
+
 	// User-level formulas
 	if home, err := os.UserHomeDir(); err == nil {
 		addPath(filepath.Join(home, ".beads", "formulas"))
@@ -127,15 +275,16 @@ func defaultSearchPaths() (paths []string, orchestratorDir string) {
 	if gtRoot := os.Getenv("GT_ROOT"); gtRoot != "" {
 		dir := filepath.Join(gtRoot, ".beads", "formulas")
 		if addPath(dir) {
-			orchestratorDir = dir
+			set.orchestratorDir = dir
 		}
 	}
 
-	return paths, orchestratorDir
+	return set
 }
 
 // ParseFile parses a formula from a file path.
-// Detects format from extension: .formula.toml or .formula.json
+// Detects format from extension: any .toml (including .formula.toml) parses as
+// TOML, anything else as JSON.
 func (p *Parser) ParseFile(path string) (*Formula, error) {
 	// Check cache first
 	absPath, err := filepath.Abs(path)
@@ -156,7 +305,7 @@ func (p *Parser) ParseFile(path string) (*Formula, error) {
 
 	// Detect format from extension
 	var formula *Formula
-	if strings.HasSuffix(path, FormulaExtTOML) {
+	if strings.HasSuffix(path, FormulaExtPlainTOML) {
 		formula, err = p.ParseTOML(data)
 	} else {
 		formula, err = p.Parse(data)
@@ -302,20 +451,17 @@ func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
 
 // loadFormula loads a formula by name from search paths.
 // Tries TOML first (.formula.toml), then falls back to JSON (.formula.json).
+// A FormulaPathEnv directory tries <name>.toml before both.
 func (p *Parser) loadFormula(name string) (*Formula, error) {
 	// Check cache first
 	if cached, ok := p.cache[name]; ok {
 		return cached, nil
 	}
 
-	// Search for the formula file - try TOML first, then JSON
-	extensions := []string{FormulaExtTOML, FormulaExtJSON}
+	plainTOML := plainTOMLDirs()
 	for _, dir := range p.searchPaths {
-		for _, ext := range extensions {
-			path := filepath.Join(dir, name+ext)
-			if _, err := os.Stat(path); err == nil {
-				return p.ParseFile(path)
-			}
+		if path := findFormulaFile(dir, name, plainTOML[dir]); path != "" {
+			return p.ParseFile(path)
 		}
 	}
 

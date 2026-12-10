@@ -23,6 +23,7 @@ func resetFormulaSearchTestContext(t *testing.T) {
 	t.Helper()
 	t.Setenv("BEADS_DIR", "")
 	t.Setenv("GT_ROOT", "")
+	t.Setenv(FormulaPathEnv, "")
 	resetFormulaSearchCaches()
 	t.Cleanup(resetFormulaSearchCaches)
 }

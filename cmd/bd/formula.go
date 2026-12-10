@@ -29,8 +29,10 @@ Define formulas, cook them into protos, then pour or wisp them into work.
 Search paths (in order):
   1. <resolved-beads-dir>/formulas/ (active project)
   2. <checkout-root>/.beads/formulas/ (repo-local formulas)
-  3. ~/.beads/formulas/ (user)
-  4. $GT_ROOT/.beads/formulas/ (shared workspace root, if GT_ROOT set)
+  3. each absolute directory in $BD_FORMULA_PATH (separated like PATH),
+     where <name>.toml is also found, ahead of <name>.formula.toml
+  4. ~/.beads/formulas/ (user)
+  5. $GT_ROOT/.beads/formulas/ (shared workspace root, if GT_ROOT set)
 
 Commands:
   list    List available formulas from all search paths
@@ -54,8 +56,10 @@ var formulaListCmd = &cobra.Command{
 Search paths (in order of priority):
   1. <resolved-beads-dir>/formulas/ (active project - highest priority)
   2. <checkout-root>/.beads/formulas/ (repo-local formulas)
-  3. ~/.beads/formulas/ (user)
-  4. $GT_ROOT/.beads/formulas/ (shared workspace root, if GT_ROOT set)
+  3. each absolute directory in $BD_FORMULA_PATH (separated like PATH),
+     where <name>.toml is also found, ahead of <name>.formula.toml
+  4. ~/.beads/formulas/ (user)
+  5. $GT_ROOT/.beads/formulas/ (shared workspace root, if GT_ROOT set)
 
 Formulas in earlier paths shadow those with the same name in later paths.
 
@@ -373,48 +377,41 @@ func getFormulaSearchPaths() []string {
 	return formula.DefaultSearchPaths()
 }
 
-// readOnlyFormulaDir returns the formula search path bd may read from but must
-// not write or delete files in: $GT_ROOT/.beads/formulas when GT_ROOT came from
-// a project .beads/.env rather than the caller's environment. A committed .env
-// can point GT_ROOT anywhere, so writes that pick a directory by search-path
-// discovery (formula convert, mol distill) must not follow it there. Returns ""
-// when every search path is writable as far as this rule is concerned: GT_ROOT
-// unset or exported by the caller, or its formula directory is also the
-// project, checkout or user directory.
-func readOnlyFormulaDir() string {
-	if !config.GTRootFromProjectEnv() {
-		return ""
+// formulaDirWriteRefusal returns why bd must not write or delete formula files
+// in search path dir, with a hint, or "" when nothing forbids it. Writes that
+// pick a directory by search-path discovery (formula convert, mol distill)
+// check it; an explicit path is the caller's own choice. Two directories are
+// off limits:
+//   - $GT_ROOT/.beads/formulas when GT_ROOT came from a project .beads/.env
+//     rather than the caller's environment: a committed .env can point GT_ROOT
+//     anywhere. A caller who exports GT_ROOT can write there.
+//   - a BD_FORMULA_PATH directory that is not also the project or checkout
+//     formula directory: bd was told to read formulas there, wherever the
+//     variable came from.
+func formulaDirWriteRefusal(dir string) (reason, hint string) {
+	if config.GTRootFromProjectEnv() && dir == formula.OrchestratorOnlySearchPath() {
+		return fmt.Sprintf("%s is under GT_ROOT from .beads/.env; run with GT_ROOT exported to write there", dir),
+			"Use --stdout to print the TOML instead, or export GT_ROOT in your shell to convert it in place"
 	}
-	return formula.OrchestratorOnlySearchPath()
+	for _, d := range formula.FormulaPathOnlySearchPaths() {
+		if d == dir {
+			return fmt.Sprintf("%s is on %s; bd reads formulas there but does not write them", dir, formula.FormulaPathEnv),
+				"Use --stdout to print the TOML instead, or pass the file's path to convert it in place"
+		}
+	}
+	return "", ""
 }
 
-// readOnlyFormulaDirReason explains why dir (from readOnlyFormulaDir) is not
-// a write target.
-func readOnlyFormulaDirReason(dir string) string {
-	return fmt.Sprintf("%s is under GT_ROOT from .beads/.env; run with GT_ROOT exported to write there", dir)
-}
-
-// scanFormulaDir scans a directory for formula files (both TOML and JSON).
+// scanFormulaDir parses the formula files in a directory (formula.FormulaFiles).
 func scanFormulaDir(dir string) ([]*formula.Formula, error) {
-	entries, err := os.ReadDir(dir)
+	files, err := formula.FormulaFiles(dir)
 	if err != nil {
 		return nil, err
 	}
 
 	parser := formula.NewParser(dir)
 	var formulas []*formula.Formula
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		// Support both .formula.toml and .formula.json
-		name := entry.Name()
-		if !strings.HasSuffix(name, formula.FormulaExtTOML) && !strings.HasSuffix(name, formula.FormulaExtJSON) {
-			continue
-		}
-
-		path := filepath.Join(dir, name)
+	for _, path := range files {
 		f, err := parser.ParseFile(path)
 		if err != nil {
 			continue // Skip invalid formulas
@@ -596,9 +593,8 @@ func runFormulaConvert(cmd *cobra.Command, args []string) error {
 	// directory: a name with a subdirectory or ".." in it resolves to a file
 	// below or beside that search path.
 	if foundIn != "" {
-		if dir := readOnlyFormulaDir(); dir != "" && foundIn == dir {
-			return HandleErrorWithHint(fmt.Sprintf("not converting %s: %s", jsonPath, readOnlyFormulaDirReason(dir)),
-				"Use --stdout to print the TOML instead, or export GT_ROOT in your shell to convert it in place")
+		if reason, hint := formulaDirWriteRefusal(foundIn); reason != "" {
+			return HandleErrorWithHint(fmt.Sprintf("not converting %s: %s", jsonPath, reason), hint)
 		}
 	}
 
@@ -621,16 +617,15 @@ func runFormulaConvert(cmd *cobra.Command, args []string) error {
 func convertAllFormulas() {
 	converted := 0
 	errors := 0
-	readOnlyDir := readOnlyFormulaDir()
 
 	for _, dir := range getFormulaSearchPaths() {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
-		if dir == readOnlyDir {
+		if reason, _ := formulaDirWriteRefusal(dir); reason != "" {
 			if hasJSONFormula(entries) {
-				fmt.Fprintf(os.Stderr, "⏭ Skipped: %s\n", readOnlyFormulaDirReason(dir))
+				fmt.Fprintf(os.Stderr, "⏭ Skipped: %s\n", reason)
 			}
 			continue
 		}
