@@ -14,13 +14,15 @@ import (
 	"github.com/steveyegge/beads/issueops"
 )
 
-func proxiedMutateIssue(ctx context.Context, id, commitMsg string, mutate func(ctx context.Context, uw uow.UnitOfWork, issue *types.Issue, isWisp bool) error) (*types.Issue, error) {
+// proxiedMutateIssue resolves id and runs mutate on it in one transaction,
+// committed as "bd: <verb> <canonical id>".
+func proxiedMutateIssue(ctx context.Context, id, verb string, mutate func(ctx context.Context, uw uow.UnitOfWork, issue *types.Issue, isWisp bool) error) (*types.Issue, error) {
 	if uowProvider == nil {
 		return nil, fmt.Errorf("proxied-server UOW provider not initialized")
 	}
 	var updated *types.Issue
 	err := uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
-		issue, isWisp, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+		issue, isWisp, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 		if errors.Is(rerr, storage.ErrNotFound) {
 			return "", fmt.Errorf("issue %s not found", id)
 		}
@@ -38,7 +40,7 @@ func proxiedMutateIssue(ctx context.Context, id, commitMsg string, mutate func(c
 		} else {
 			updated, _ = uw.IssueUseCase().GetIssue(ctx, issue.ID)
 		}
-		return commitMsg, nil
+		return "bd: " + verb + " " + issue.ID, nil
 	})
 	if err != nil {
 		return nil, err
@@ -49,8 +51,8 @@ func proxiedMutateIssue(ctx context.Context, id, commitMsg string, mutate func(c
 
 // force applies only to assignee updates: it bypasses the live-claim reassign
 // fence (bd-98s5c). Callers whose updates never carry "assignee" pass false.
-func proxiedUpdateIssueFields(ctx context.Context, id, commitMsg string, updates map[string]any, force bool) (*types.Issue, error) {
-	return proxiedMutateIssue(ctx, id, commitMsg, func(ctx context.Context, uw uow.UnitOfWork, issue *types.Issue, isWisp bool) error {
+func proxiedUpdateIssueFields(ctx context.Context, id, verb string, updates map[string]any, force bool) (*types.Issue, error) {
+	return proxiedMutateIssue(ctx, id, verb, func(ctx context.Context, uw uow.UnitOfWork, issue *types.Issue, isWisp bool) error {
 		// bd-98s5c: an unguarded assignee update (bd assign via the proxied
 		// server) must not silently overwrite another actor's live claim.
 		if newAssignee, ok := updates["assignee"].(string); ok {
@@ -80,7 +82,7 @@ func proxiedAssign(ctx context.Context, id, assignee string, force bool, ifRevis
 		return nil, fmt.Errorf("proxied-server UOW provider not initialized")
 	}
 	_, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (struct{}, error) {
-		current, _, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+		current, _, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 		if errors.Is(rerr, storage.ErrNotFound) {
 			// Wrapped, not flattened, so runAssignProxiedServer classifies a
 			// guarded assign that lost to a concurrent delete as
@@ -102,6 +104,7 @@ func proxiedAssign(ctx context.Context, id, assignee string, force bool, ifRevis
 				return struct{}{}, verr
 			}
 		}
+		id = current.ID
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -134,6 +137,9 @@ func runAssignProxiedServer(ctx context.Context, args []string, force bool, ifRe
 	assignee := normalizeAssigneeInput(args[1])
 	updated, err := proxiedAssign(ctx, id, assignee, force, ifRevision)
 	if err != nil {
+		if reported, ok := reportIfRevisionTargetGone("assigning", id, err, ifRevision); ok {
+			return reported
+		}
 		if ifRevision != nil {
 			if reported, ok := reportIfRevisionFailure("assigning", id, err, ifRevision); ok {
 				return reported
@@ -151,6 +157,9 @@ func runAssignProxiedServer(ctx context.Context, args []string, force bool, ifRe
 		return nil
 	}
 	title := issueTitleOrEmpty(updated)
+	if updated != nil {
+		id = updated.ID
+	}
 	if assignee == "" {
 		fmt.Printf("%s Unassigned %s\n", ui.RenderPass("✓"), formatFeedbackID(id, title))
 	} else {
@@ -165,7 +174,7 @@ func runPriorityProxiedServer(ctx context.Context, args []string) error {
 	if err != nil {
 		return HandleErrorRespectJSON("%v", err)
 	}
-	updated, err := proxiedUpdateIssueFields(ctx, id, "bd: priority "+id, map[string]any{"priority": priority}, false)
+	updated, err := proxiedUpdateIssueFields(ctx, id, "priority", map[string]any{"priority": priority}, false)
 	if err != nil {
 		return HandleErrorRespectJSON("priority %s: %v", id, err)
 	}
@@ -175,12 +184,15 @@ func runPriorityProxiedServer(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
+	if updated != nil {
+		id = updated.ID
+	}
 	fmt.Printf("%s Set priority of %s to P%d\n", ui.RenderPass("✓"), formatFeedbackID(id, issueTitleOrEmpty(updated)), priority)
 	return nil
 }
 
 func runNoteProxiedServer(ctx context.Context, id, noteText string) error {
-	updated, err := proxiedMutateIssue(ctx, id, "bd: note "+id, func(ctx context.Context, uw uow.UnitOfWork, issue *types.Issue, isWisp bool) error {
+	updated, err := proxiedMutateIssue(ctx, id, "note", func(ctx context.Context, uw uow.UnitOfWork, issue *types.Issue, isWisp bool) error {
 		combined := issue.Notes
 		if combined != "" {
 			combined += "\n"
@@ -200,6 +212,9 @@ func runNoteProxiedServer(ctx context.Context, id, noteText string) error {
 			return outputJSON(updated)
 		}
 		return nil
+	}
+	if updated != nil {
+		id = updated.ID
 	}
 	fmt.Printf("%s Note added to %s\n", ui.RenderPass("✓"), formatFeedbackID(id, issueTitleOrEmpty(updated)))
 	return nil

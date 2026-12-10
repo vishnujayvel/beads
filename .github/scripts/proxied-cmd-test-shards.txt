@@ -60,6 +60,7 @@
 34 4 TestProxiedServerTopologyCapabilityMatrix
 34 4 TestServerModeServeSkipsPostRunMaintenance
 
+34 5 TestProxiedServerAmbiguousPartialIDWrites
 34 5 TestProxiedServerHistoryRemoteRefusalFrontDoorMatrix
 34 5 TestProxiedServerInfo
 34 5 TestProxiedServerNote
@@ -294,6 +295,7 @@
 34 33 TestProxiedServerGC
 34 33 TestProxiedServerMemory
 34 33 TestProxiedServerPourRejectsEnumViolatingVar
+34 33 TestProxiedServerPrefixlessIDWrites
 34 33 TestProxiedServerRelate
 
 34 34 TestProxiedServerClose4

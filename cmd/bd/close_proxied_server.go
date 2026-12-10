@@ -287,8 +287,8 @@ func closeProxiedRunPreflight(ctx context.Context, args, reasons []string, in cl
 				pre.failureErrors[i] = refusal
 				continue
 			}
-			pre.before[id] = current
-			pre.items = append(pre.items, issueops.BatchCloseItem{IssueID: id, Reason: reasonForCloseIndex(reasons, i)})
+			pre.before[current.ID] = current
+			pre.items = append(pre.items, issueops.BatchCloseItem{IssueID: current.ID, Reason: reasonForCloseIndex(reasons, i)})
 			pre.itemArgs = append(pre.itemArgs, i)
 		}
 		return struct{}{}, nil
@@ -299,13 +299,14 @@ func closeProxiedRunPreflight(ctx context.Context, args, reasons []string, in cl
 // closeProxiedCheckOne returns one id's refusal, or "" and the resolved
 // pre-close issue.
 func closeProxiedCheckOne(ctx context.Context, uw uow.UnitOfWork, id string, in closeProxiedInput) (string, *types.Issue) {
-	current, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	current, _, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 	if errors.Is(err, storage.ErrNotFound) {
 		return fmt.Sprintf("Issue %s not found", id), nil
 	}
 	if err != nil {
 		return fmt.Sprintf("Error resolving %s: %v", id, err), nil
 	}
+	id = current.ID
 
 	// The close guards' own rule, ahead of gate satisfaction and under the same
 	// already-closed skip as closeDirectCheckOne (ga-ktn9pe.4.8); both close
@@ -495,7 +496,7 @@ func closeProxiedRunPostClose(ctx context.Context, args []string, in closeProxie
 
 	if in.suggestNext && len(args) == 1 {
 		_, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (struct{}, error) {
-			unblocked, warn := closeProxiedSuggestNext(ctx, uw, args[0])
+			unblocked, warn := closeProxiedSuggestNext(ctx, uw, outcomes[0].id)
 			out.unblocked = unblocked
 			if warn != "" {
 				out.warnings = append(out.warnings, warn)
@@ -508,7 +509,7 @@ func closeProxiedRunPostClose(ctx context.Context, args []string, in closeProxie
 	}
 
 	if in.continueOn && len(args) == 1 {
-		cont, warn := closeProxiedContinue(ctx, args[0], !in.noAuto)
+		cont, warn := closeProxiedContinue(ctx, outcomes[0].id, !in.noAuto)
 		out.continueResult = cont
 		if warn != "" {
 			out.warnings = append(out.warnings, warn)

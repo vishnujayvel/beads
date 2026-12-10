@@ -11,6 +11,7 @@ import (
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -112,14 +113,19 @@ func runCloseProxiedIfRevision(ctx context.Context, id, reason string, force boo
 		return HandleError("%v", err)
 	}
 
-	// Pre-close snapshot for the audit entry's old status, mirroring
-	// proxiedUpdateTarget's advisory pre-read. Best effort: a read failure
-	// here does not block the close, which reports not-found uniformly on its
-	// own if the id is bad.
+	// Advisory pre-read: the audit entry's old status, and the canonical id for
+	// a prefixless argument (GH#8692). A miss or read failure here does not
+	// block the close, which reports not-found on its own if the id is bad. An
+	// ambiguous id is refused as the direct route refuses it.
 	preCloseStatus := "open"
-	if rd, rerr := proxiedIssueReader(); rerr == nil {
-		if details, gerr := rd.Get(ctx, issueops.GetRequest{ID: id}); gerr == nil {
-			preCloseStatus = string(details.Issue.Status)
+	current, lerr := proxiedLookupArg(ctx, id)
+	switch {
+	case lerr == nil:
+		id = current.ID
+		preCloseStatus = string(current.Status)
+	case errors.Is(lerr, utils.ErrAmbiguousID):
+		if reported, ok := reportIfRevisionTargetGone("closing", id, lerr, &expectedVersion); ok {
+			return reported
 		}
 	}
 

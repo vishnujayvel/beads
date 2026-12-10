@@ -30,16 +30,42 @@ func resolveProxiedArgID(ctx context.Context, uw uow.UnitOfWork, id string) (str
 	return id, nil
 }
 
+// resolveProxiedArgIDExact is resolveProxiedArgID under the direct route's
+// exact rule (utils.ResolvePartialIDExact), for the writes that refuse an
+// abbreviation there: a prefixless full id still resolves, while an input that
+// only abbreviates an id returns the resolver's ErrAbbreviatedIDNotAllowed.
+func resolveProxiedArgIDExact(ctx context.Context, uw uow.UnitOfWork, id string) (string, error) {
+	resolved, err := utils.ResolvePartialIDExact(ctx, uowMolReader{uw: uw}, id)
+	if err == nil {
+		return resolved, nil
+	}
+	if errors.Is(err, utils.ErrAmbiguousID) || errors.Is(err, utils.ErrAbbreviatedIDNotAllowed) {
+		return "", err
+	}
+	return id, nil
+}
+
 // proxiedGetIssueOrWisp is workapi.GetIssueOrWisp for an id argument: an exact
 // miss is retried once under resolveProxiedArgID, so an exact id never reaches
 // the partial-id search. A miss under both keeps storage.ErrNotFound; an
 // ambiguous id returns the resolver's error.
 func proxiedGetIssueOrWisp(ctx context.Context, uw uow.UnitOfWork, src workapi.DetailSource, id string) (*types.Issue, bool, error) {
+	return proxiedGetIssueOrWispWith(ctx, uw, src, id, resolveProxiedArgID)
+}
+
+// proxiedGetIssueOrWispExact is proxiedGetIssueOrWisp under
+// resolveProxiedArgIDExact.
+func proxiedGetIssueOrWispExact(ctx context.Context, uw uow.UnitOfWork, src workapi.DetailSource, id string) (*types.Issue, bool, error) {
+	return proxiedGetIssueOrWispWith(ctx, uw, src, id, resolveProxiedArgIDExact)
+}
+
+func proxiedGetIssueOrWispWith(ctx context.Context, uw uow.UnitOfWork, src workapi.DetailSource, id string,
+	resolve func(context.Context, uow.UnitOfWork, string) (string, error)) (*types.Issue, bool, error) {
 	issue, isWisp, err := workapi.GetIssueOrWisp(ctx, src, id)
 	if !errors.Is(err, storage.ErrNotFound) {
 		return issue, isWisp, err
 	}
-	resolved, rerr := resolveProxiedArgID(ctx, uw, id)
+	resolved, rerr := resolve(ctx, uw, id)
 	if rerr != nil {
 		return nil, false, rerr
 	}
@@ -47,4 +73,20 @@ func proxiedGetIssueOrWisp(ctx context.Context, uw uow.UnitOfWork, src workapi.D
 		return nil, false, err
 	}
 	return workapi.GetIssueOrWisp(ctx, src, resolved)
+}
+
+// proxiedLookupArg is proxiedGetIssueOrWisp in a read unit of work of its own,
+// for a front door whose write takes the id as typed: it hands that write the
+// canonical id. It prints nothing, so a caller can treat it as advisory.
+func proxiedLookupArg(ctx context.Context, id string) (*types.Issue, error) {
+	if uowProvider == nil {
+		return nil, errors.New("proxied-server UOW provider not initialized")
+	}
+	uw, err := uowProvider.NewUOW(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer uw.Close(ctx)
+	issue, _, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
+	return issue, err
 }

@@ -147,7 +147,7 @@ func reopenProxiedResolve(ctx context.Context, ids []string, ifRevision *int64) 
 	_, err := uow.RunTxRead(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (struct{}, error) {
 		source := workapi.NewUOWDetailSource(uw)
 		for _, id := range ids {
-			issue, _, err := workapi.GetIssueOrWisp(ctx, source, id)
+			issue, _, err := proxiedGetIssueOrWisp(ctx, uw, source, id)
 			if err != nil {
 				// A guarded reopen that lost to a concurrent `bd delete`
 				// committing before this read is the same lost race as one
@@ -161,7 +161,7 @@ func reopenProxiedResolve(ctx context.Context, ids []string, ifRevision *int64) 
 				failed = true
 				continue
 			}
-			targets = append(targets, reopenProxiedTarget{id: id, status: issue.Status})
+			targets = append(targets, reopenProxiedTarget{id: issue.ID, status: issue.Status})
 		}
 		return struct{}{}, nil
 	})

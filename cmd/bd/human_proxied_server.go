@@ -99,7 +99,7 @@ func closeHumanProxied(ctx context.Context, id, comment, closeReason, commitVerb
 	}
 	return uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (humanCloseResult, string, error) {
 		src := workapi.NewUOWDetailSource(uw)
-		issue, isWisp, err := workapi.GetIssueOrWisp(ctx, src, id)
+		issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, src, id)
 		if errors.Is(err, storage.ErrNotFound) {
 			return humanCloseResult{}, "", fmt.Errorf("issue not found: %s", id)
 		}

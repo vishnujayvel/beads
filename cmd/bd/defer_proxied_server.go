@@ -49,7 +49,7 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (deferProxiedResult, string, error) {
 		var r deferProxiedResult
 		for _, id := range args {
-			issue, isWisp, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+			issue, isWisp, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 			if errors.Is(rerr, storage.ErrNotFound) {
 				r.errs = append(r.errs, fmt.Sprintf("Error resolving %s: not found", id))
 				continue
@@ -121,7 +121,7 @@ func runUndeferProxiedServer(ctx context.Context, args []string) error {
 	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (deferProxiedResult, string, error) {
 		var r deferProxiedResult
 		for _, id := range args {
-			issue, isWisp, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+			issue, isWisp, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 			if errors.Is(rerr, storage.ErrNotFound) {
 				r.errs = append(r.errs, fmt.Sprintf("Error getting %s: not found", id))
 				continue
