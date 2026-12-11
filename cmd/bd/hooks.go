@@ -117,8 +117,9 @@ const hookTimeoutKillAfterSeconds = 2
 const hookTimeoutRemappedStatus = 117
 
 // hookTimeoutRemapNotice is the stderr line that says a deadline status of
-// bd's own was remapped. It is placed in a single-quoted shell word and in a
-// double-quoted Perl string, so it holds neither kind of quote.
+// bd's own was remapped. It sits in a double-quoted string inside a
+// single-quoted shell word (printed by echo) and in a double-quoted Perl
+// string, so it holds no quote, $, @, backslash or backtick.
 func hookTimeoutRemapNotice(status string) string {
 	return "beads: bd hooks run exited " + status + " on its own, the status a timeout would have; reporting " +
 		fmt.Sprintf("%d", hookTimeoutRemappedStatus) + " instead"
@@ -172,12 +173,12 @@ var hookTimeoutStatusShim = `trap : HUP INT TERM; _bd_s=0; "$@" || _bd_s=$?; ` +
 //     on to the group: a Ctrl-C signals the terminal's process group, which no
 //     longer holds bd.
 //   - Only the helper reports its deadline status (GH#7087). bd hooks run
-//     can exit 124 or 142 on its own (it passes the chained hook's status
-//     through), and a bd killed by a stray SIGALRM dies with 142, so those
-//     come back as hookTimeoutRemappedStatus with a notice: under coreutils a
-//     sh -c shim between the helper and bd remaps bd's 124 (see
-//     hookTimeoutStatusShim), and the Perl supervisor remaps bd's 142 when its
-//     own alarm did not fire.
+//     passes the chained hook's exit status through, so it can exit 124 or
+//     142 on its own; those come back as hookTimeoutRemappedStatus with a
+//     notice. Under coreutils a sh -c shim between the helper and bd remaps
+//     bd's 124 (see hookTimeoutStatusShim), so the coreutils backend is
+//     selected only when sh is on PATH; the Perl supervisor remaps bd's 142
+//     when its own alarm did not fire.
 //   - A deadline the selected backend reports (coreutils 124, the Perl
 //     supervisor's 142) warns and continues, except on pre-commit and
 //     pre-push with a runnable foreign <hook>.old: bd runs that chain, so
@@ -234,7 +235,7 @@ func generateHookSection(hookName string) string {
 		"      fi\n" +
 		"    fi\n" +
 		"  done\n" +
-		"  if [ -n \"$_bd_timeout_command\" ]; then\n" +
+		"  if [ -n \"$_bd_timeout_command\" ] && command -v sh >/dev/null 2>&1; then\n" +
 		"    _bd_timeout_backend=coreutils\n" +
 		"    if \"$_bd_timeout_command\" -- \"$_bd_timeout\" sh -c '" + hookTimeoutStatusShim + "' _bd_timeout_shim bd hooks run " + hookName + " \"$@\"; then\n" +
 		"      _bd_exit=0\n" +

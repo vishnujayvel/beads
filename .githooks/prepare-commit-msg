@@ -28,7 +28,7 @@ if command -v bd >/dev/null 2>&1; then
       fi
     fi
   done
-  if [ -n "$_bd_timeout_command" ]; then
+  if [ -n "$_bd_timeout_command" ] && command -v sh >/dev/null 2>&1; then
     _bd_timeout_backend=coreutils
     if "$_bd_timeout_command" -- "$_bd_timeout" sh -c 'trap : HUP INT TERM; _bd_s=0; "$@" || _bd_s=$?; if [ "$_bd_s" -eq 124 ]; then echo >&2 "beads: bd hooks run exited 124 on its own, the status a timeout would have; reporting 117 instead"; _bd_s=117; fi; exit "$_bd_s"' _bd_timeout_shim bd hooks run prepare-commit-msg "$@"; then
       _bd_exit=0

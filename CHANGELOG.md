@@ -1698,13 +1698,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The generated hook section took exit 124 under coreutils `timeout`, and 142
   under the Perl supervisor, as "the deadline fired", warned and exited 0. But
   `bd hooks run` passes a chained `<hook>.old`'s status through, so a chained
-  gate that exited 124 (a `timeout` inside a user hook, say) or 142 (a process
-  killed by `SIGALRM`) was swallowed. Now only the helper reports its deadline:
+  gate that exited 124 (a `timeout` inside a user hook, say) or 142 (a script
+  whose last command was killed by `SIGALRM`) was swallowed. Now only the helper reports its deadline:
   under coreutils, a `sh -c` shim between `timeout` and `bd` turns a 124 of
   `bd`'s own into 117, and the Perl supervisor turns a 142 of `bd`'s own into
   117 when its own alarm did not fire. Either way the hook prints a line that
   names the original status and fails with 117. The shim waits for `bd` at the
-  deadline, so `timeout` still returns only after `bd` exits. Run
+  deadline, so `timeout` still returns only after `bd` exits; a hook run without
+  `sh` on its `PATH` uses the Perl or direct path instead. Run
   `bd hooks install` once to refresh already-installed hook sections. Builds on
   PR #7088 by ThePlenkov.
 

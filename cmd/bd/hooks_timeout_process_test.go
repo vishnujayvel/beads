@@ -36,14 +36,11 @@ const hookProcessKilledBDStub = hookProcessBDArgvReport + `kill -KILL $$
 `
 
 // hookProcessAlarmedBDStub dies by a SIGALRM that no timeout helper sent, after
-// it reports its argv. Its 128+14 is the Perl supervisor's deadline status, so
-// the supervisor must not pass it through as one.
+// it reports its argv. A real bd ignores SIGALRM and reaches 142 only by
+// passing a chained hook's 142 through, but the supervisor must remap any 142
+// it did not cause, signal deaths included, so it is not read as a deadline.
 const hookProcessAlarmedBDStub = hookProcessBDArgvReport + `kill -ALRM $$
 `
-
-// hookProcessRemapNotice is the start of the line the generated hook prints
-// when bd hooks run itself exits with the selected backend's deadline status.
-const hookProcessRemapNotice = "beads: bd hooks run exited "
 
 // hookProcessLongRunningBDStub stands in for a bd stuck on work it runs in a
 // child process: runChainedHook runs the .old hook, pre-commit runs bd export,
@@ -225,6 +222,7 @@ type hookProcessCase struct {
 	chainBody   string      // <hook>.old beside the hook; empty for none
 	chainMode   os.FileMode // chain file mode when not 0o755
 	trailing    bool        // content after the section prints trailing-ran
+	noSh        bool        // leave sh off the controlled PATH
 }
 
 type hookProcessResult struct {
@@ -503,6 +501,8 @@ func testHookProcessReservedStatuses(t *testing.T) {
 		wantWarning   bool
 		wantDBWarning bool
 		wantRemap     bool
+		noSh          bool
+		wantDirect    bool
 	}{
 		{name: "3 is preserved", fixtures: gnu, bdExit: 3, wantExit: 3},
 		{name: "GNU deadline 124 is a timeout", fixtures: gnuDeadline, bdExit: 0, wantWarning: true},
@@ -516,18 +516,22 @@ func testHookProcessReservedStatuses(t *testing.T) {
 		// 142 here is the supervisor's deadline; the real supervisor's remap
 		// of bd's own 142 is in testHookProcessRealPerlStatuses.
 		{name: "Perl supervisor 142 is a timeout", fixtures: perl, bdExit: 142, wantWarning: true},
-		{name: "direct preserves 124", fixtures: direct, bdExit: 124, wantExit: 124},
-		{name: "direct preserves 137", fixtures: direct, bdExit: 137, wantExit: 137},
-		{name: "direct preserves 142", fixtures: direct, bdExit: 142, wantExit: 142},
+		{name: "direct preserves 124", fixtures: direct, bdExit: 124, wantExit: 124, wantDirect: true},
+		{name: "GNU without sh on PATH runs direct and preserves 124", fixtures: gnu, bdExit: 124, wantExit: 124, noSh: true, wantDirect: true},
+		{name: "direct preserves 137", fixtures: direct, bdExit: 137, wantExit: 137, wantDirect: true},
+		{name: "direct preserves 142", fixtures: direct, bdExit: 142, wantExit: 142, wantDirect: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := runGeneratedHookProcess(t, hookProcessCase{fixtures: tt.fixtures, bdExit: tt.bdExit})
+			result := runGeneratedHookProcess(t, hookProcessCase{fixtures: tt.fixtures, bdExit: tt.bdExit, noSh: tt.noSh})
+			if got := strings.Contains(result.output, "running without timeout"); got != tt.wantDirect {
+				t.Errorf("direct-path warning presence = %v, want %v\n%s", got, tt.wantDirect, result.output)
+			}
 			if result.exitCode != tt.wantExit {
 				t.Errorf("generated hook exit = %d, want %d\n%s", result.exitCode, tt.wantExit, result.output)
 			}
-			if got := strings.Contains(result.output, hookProcessRemapNotice); got != tt.wantRemap {
+			if got := strings.Contains(result.output, hookTimeoutRemapNotice("124")); got != tt.wantRemap {
 				t.Errorf("remap notice presence = %v, want %v\n%s", got, tt.wantRemap, result.output)
 			}
 			if got := strings.Contains(result.output, "timed out after"); got != tt.wantWarning {
@@ -838,7 +842,7 @@ func testHookProcessRealPerlStatuses(t *testing.T) {
 			if got := strings.Contains(result.output, "database not initialized"); got != tt.wantDBWarning {
 				t.Errorf("database warning presence = %v, want %v\n%s", got, tt.wantDBWarning, result.output)
 			}
-			if got := strings.Contains(result.output, hookProcessRemapNotice); got != tt.wantRemap {
+			if got := strings.Contains(result.output, hookTimeoutRemapNotice("142")); got != tt.wantRemap {
 				t.Errorf("remap notice presence = %v, want %v\n%s", got, tt.wantRemap, result.output)
 			}
 			assertHookProcessBDInvocation(t, result.output, "pre-push", args...)
@@ -892,7 +896,7 @@ func testHookProcessRealTimeoutStatuses(t *testing.T) {
 					if strings.Contains(result.output, "timed out after") {
 						t.Errorf("bd's own status was reported as a timeout\n%s", result.output)
 					}
-					if got := strings.Contains(result.output, hookProcessRemapNotice+"124"); got != tt.wantRemap {
+					if got := strings.Contains(result.output, hookTimeoutRemapNotice("124")); got != tt.wantRemap {
 						t.Errorf("remap notice presence = %v, want %v\n%s", got, tt.wantRemap, result.output)
 					}
 					assertHookProcessBDInvocation(t, result.output, "pre-push", args...)
@@ -1018,10 +1022,12 @@ func runGeneratedHookProcess(t *testing.T, tc hookProcessCase) hookProcessResult
 		bdBody = hookProcessBDStub
 	}
 	writeHookProcessFixture(t, binDir, "bd", bdBody)
-	// The coreutils backend runs bd under a sh -c status shim: forward the
-	// shim's sh, which a real hook finds on PATH as its own interpreter, to the
-	// host's POSIX sh.
-	writeHookProcessFixture(t, binDir, "sh", "#!/bin/sh\nexec "+hookProcessShellQuote(hookProcessPOSIXShell(t))+" \"$@\"\n")
+	// The coreutils backend runs bd under a sh -c status shim and is selected
+	// only when sh is on PATH: forward the controlled PATH's sh to the host's
+	// POSIX sh unless the case leaves it out.
+	if !tc.noSh {
+		writeHookProcessFixture(t, binDir, "sh", "#!/bin/sh\nexec "+hookProcessShellQuote(hookProcessPOSIXShell(t))+" \"$@\"\n")
+	}
 	for _, fixture := range tc.fixtures {
 		writeHookProcessFixture(t, binDir, fixture.name, fixture.body)
 	}

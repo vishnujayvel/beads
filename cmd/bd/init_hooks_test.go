@@ -231,6 +231,23 @@ func TestGenerateHookSection_Timeout(t *testing.T) {
 	if !strings.Contains(section, `"$_bd_timeout_command" -- "$_bd_timeout"`) {
 		t.Error("section missing GNU timeout argv separator")
 	}
+	// GH#7087: under coreutils bd runs in a status shim that waits for bd and
+	// remaps a 124 of bd's own, and the backend needs sh on PATH for it.
+	for _, fragment := range []string{
+		`[ -n "$_bd_timeout_command" ] && command -v sh >/dev/null 2>&1; then`,
+		`sh -c 'trap : HUP INT TERM;`,
+		`' _bd_timeout_shim bd hooks run pre-push "$@"; then`,
+		`if ($c == 142) {`,
+	} {
+		if !strings.Contains(section, fragment) {
+			t.Errorf("section missing status-shim fragment %q", fragment)
+		}
+	}
+	for _, status := range []string{"124", "142"} {
+		if notice := hookTimeoutRemapNotice(status); strings.ContainsAny(notice, "'\"$@\\`") {
+			t.Errorf("remap notice %q holds a character its shell or Perl quoting would interpret", notice)
+		}
+	}
 	// The Perl fallback must supervise bd, not alarm+exec it: a pending alarm
 	// survives exec and the Go runtime ignores SIGALRM (GH#7753). It signals
 	// bd's own process group, because bd catches the first SIGTERM and keeps
