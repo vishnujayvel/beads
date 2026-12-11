@@ -210,9 +210,8 @@ pointless).`,
 		}
 		if cmd.Flags().Changed("title") {
 			title, _ := cmd.Flags().GetString("title")
-			title = strings.TrimSpace(title)
-			if title == "" {
-				return HandleErrorRespectJSON("title cannot be empty")
+			if err := checkUpdateTitle(title); err != nil {
+				return err
 			}
 			updates["title"] = title
 		}

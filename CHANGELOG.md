@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd update --title` stores the title as given, as `bd create --title`
+  does** ([#6074](https://github.com/gastownhall/beads/issues/6074)). Update
+  trimmed leading and trailing whitespace, so a title read out of bd and
+  written back unchanged came back different, and the same `--title` value
+  stored two titles depending on the command. Both the direct and the
+  proxied-server routes now keep the value byte-for-byte, as `bd create`, the
+  `bd batch` update and the HTTP update route already did; a whitespace-only
+  title is still refused, with create's wording. A script that relied on
+  update trimming should trim the value itself.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
