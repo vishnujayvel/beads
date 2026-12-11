@@ -5718,9 +5718,11 @@ bd mol pour
     |      If you pour a vapor-phase formula, you'll get a warning.
     |
     | ROOT TITLE AND DESCRIPTION:
-    |   When pouring a formula, a declared var named "title" becomes the root's
-    |   title and one named "desc" its description. Otherwise the root takes the
-    |   formula name and the formula description.
+    |   When pouring a formula, the root's title is the formula's root_title, which
+    |   may use {{vars}} (root_title = "{{feature}} (speckit)"). Without one, a
+    |   declared var named "title" is the root's title, else the formula name.
+    |   The description works the same way: root_description, else a var named
+    |   "desc", else the formula description.
     |
     | PARENT:
     |   --parent <id> makes the new root a child of <id>. The parent must exist

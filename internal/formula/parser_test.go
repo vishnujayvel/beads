@@ -2373,3 +2373,88 @@ func TestOrchestratorOnlySearchPath(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRootTitleAndDescription(t *testing.T) {
+	p := NewParser()
+	f, err := p.ParseTOML([]byte(`
+formula          = "speckit-feature"
+root_title       = "{{feature}} (speckit)"
+root_description = "Spec run for {{feature}}"
+
+[vars.feature]
+required = true
+
+[[steps]]
+id    = "spec"
+title = "Spec {{feature}}"
+`))
+	if err != nil {
+		t.Fatalf("ParseTOML: %v", err)
+	}
+	if f.RootTitle != "{{feature}} (speckit)" || f.RootDescription != "Spec run for {{feature}}" {
+		t.Fatalf("TOML root fields = %q / %q", f.RootTitle, f.RootDescription)
+	}
+
+	j, err := p.Parse([]byte(`{"formula":"speckit-feature","root_title":"{{feature}} run","root_description":"d {{feature}}"}`))
+	if err != nil {
+		t.Fatalf("Parse (JSON): %v", err)
+	}
+	if j.RootTitle != "{{feature}} run" || j.RootDescription != "d {{feature}}" {
+		t.Fatalf("JSON root fields = %q / %q", j.RootTitle, j.RootDescription)
+	}
+}
+
+func TestExtractVariablesScansRootTitleAndDescription(t *testing.T) {
+	f := &Formula{
+		Formula:         "f",
+		RootTitle:       "{{feature}} run",
+		RootDescription: "for {{owner}}",
+	}
+	got := strings.Join(ExtractVariables(f), ",")
+	if got != "feature,owner" {
+		t.Errorf("ExtractVariables = %q, want feature,owner", got)
+	}
+}
+
+func TestResolveInheritsRootTitleAndDescription(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name+FormulaExtTOML), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("base-a", "formula = \"base-a\"\nroot_title = \"A {{x}}\"\nroot_description = \"A desc\"\n[[steps]]\nid = \"a\"\ntitle = \"a\"\n")
+	write("base-b", "formula = \"base-b\"\nroot_title = \"B {{x}}\"\n[[steps]]\nid = \"b\"\ntitle = \"b\"\n")
+	write("child-plain", "formula = \"child-plain\"\nextends = [\"base-a\", \"base-b\"]\n")
+	write("child-own", "formula = \"child-own\"\nextends = [\"base-a\"]\nroot_title = \"Child {{x}}\"\n")
+	write("child-vars", "formula = \"child-vars\"\nextends = [\"base-a\"]\n[vars.title]\n[vars.desc]\n")
+	write("child-desc", "formula = \"child-desc\"\nextends = [\"base-a\"]\ndescription = \"Own desc\"\n")
+
+	tests := []struct {
+		name, wantTitle, wantDesc string
+	}{
+		{"child-plain", "A {{x}}", "A desc"},
+		{"child-own", "Child {{x}}", "A desc"},
+		// A child's own title/desc vars or description name its root, so the
+		// parent's root fields do not override them.
+		{"child-vars", "", ""},
+		{"child-desc", "A {{x}}", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewParser(dir)
+			f, err := p.LoadByName(tt.name)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			resolved, err := p.Resolve(f)
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if resolved.RootTitle != tt.wantTitle || resolved.RootDescription != tt.wantDesc {
+				t.Errorf("root = %q / %q, want %q / %q", resolved.RootTitle, resolved.RootDescription, tt.wantTitle, tt.wantDesc)
+			}
+		})
+	}
+}

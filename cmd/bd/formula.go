@@ -228,6 +228,12 @@ func runFormulaShow(cmd *cobra.Command, args []string) error {
 	if f.Description != "" {
 		fmt.Printf("   Description: %s\n", f.Description)
 	}
+	if f.RootTitle != "" {
+		fmt.Printf("   Root title: %s\n", f.RootTitle)
+	}
+	if f.RootDescription != "" {
+		fmt.Printf("   Root description: %s\n", f.RootDescription)
+	}
 	fmt.Printf("   Source: %s\n", f.Source)
 
 	// Print extends
@@ -769,7 +775,7 @@ func convertToMultiLineStrings(input string) string {
 			if eqIdx > 0 && strings.HasSuffix(line, "\"") {
 				key := strings.TrimSpace(line[:eqIdx])
 				// Only convert description fields
-				if key == "description" {
+				if key == "description" || key == "root_description" {
 					// Extract the value (without quotes)
 					value := line[eqIdx+4 : len(line)-1]
 					// Unescape the newlines

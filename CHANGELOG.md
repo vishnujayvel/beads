@@ -189,6 +189,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Formulas can build the poured root's title and description from their
+  vars.** `root_title` and `root_description` (TOML or JSON) accept `{{vars}}`,
+  so `root_title = "{{feature}} (speckit)"` with `--var feature=003-checkout`
+  titles the root `003-checkout (speckit)` on `bd mol pour`, `bd mol wisp`,
+  `bd mol bond` and `bd cook`. Without them the root keeps the `title`/`desc`
+  var convention, then the formula name and description. A formula that
+  `extends` others inherits the first parent's value unless it sets its own
+  root field or the matching `title`/`desc` var (or, for the description, its
+  own `description`). (#8657)
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

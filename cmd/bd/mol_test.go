@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -3290,6 +3292,181 @@ func TestPourRootTitleOnly(t *testing.T) {
 	// Description should be the static formula description (no desc var)
 	if spawnedRoot.Description != "Static description that should be preserved" {
 		t.Errorf("Root description should be static formula desc, got: %q", spawnedRoot.Description)
+	}
+}
+
+// TestFormulaRootTitleAndDescription covers the root title/description order:
+// root_title/root_description, else the title/desc var placeholder, else the
+// formula name and description.
+func TestFormulaRootTitleAndDescription(t *testing.T) {
+	vars := map[string]*formula.VarDef{"title": {}, "desc": {}}
+	tests := []struct {
+		name      string
+		f         *formula.Formula
+		wantTitle string
+		wantDesc  string
+	}{
+		{"formula name and description", &formula.Formula{Formula: "mol-x", Description: "d"}, "mol-x", "d"},
+		{"title and desc vars", &formula.Formula{Formula: "mol-x", Description: "d", Vars: vars}, "{{title}}", "{{desc}}"},
+		{"root fields win over vars", &formula.Formula{Formula: "mol-x", Description: "d", Vars: vars, RootTitle: "{{feature}} run", RootDescription: "for {{feature}}"}, "{{feature}} run", "for {{feature}}"},
+		{"root title alone keeps the desc var", &formula.Formula{Formula: "mol-x", Description: "d", Vars: vars, RootTitle: "R"}, "R", "{{desc}}"},
+		{"root description alone keeps the formula name", &formula.Formula{Formula: "mol-x", Description: "d", RootDescription: "RD"}, "mol-x", "RD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			title, desc := formulaRootTitleAndDescription(tt.f)
+			if title != tt.wantTitle || desc != tt.wantDesc {
+				t.Errorf("got %q / %q, want %q / %q", title, desc, tt.wantTitle, tt.wantDesc)
+			}
+		})
+	}
+}
+
+// TestPourRootTitleFromFormulaVars pours a formula whose root_title and
+// root_description are built from another var (GH#8657).
+func TestPourRootTitleFromFormulaVars(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStoreWithPrefix(t, t.TempDir()+"/test.db", "mol")
+
+	f := &formula.Formula{
+		Formula:         "speckit-feature",
+		Description:     "Static formula description",
+		RootTitle:       "{{feature}} (speckit)",
+		RootDescription: "Spec run for {{feature}}",
+		Version:         1,
+		Type:            formula.TypeWorkflow,
+		Vars: map[string]*formula.VarDef{
+			"feature": {Required: true},
+			"title":   {Default: formula.StringPtr("unused")},
+		},
+		Steps: []*formula.Step{{ID: "spec", Title: "Write the spec", Type: "task"}},
+	}
+
+	subgraph, err := cookFormulaToSubgraphWithVars(f, f.Formula, f.Vars)
+	if err != nil {
+		t.Fatalf("cook: %v", err)
+	}
+	if got := extractRequiredVariables(subgraph); len(got) != 1 || got[0] != "feature" {
+		t.Errorf("required vars = %v, want [feature] (only the root title uses it)", got)
+	}
+
+	vars := applyVariableDefaults(map[string]string{"feature": "003-checkout"}, subgraph)
+	result, err := spawnMolecule(ctx, s, subgraph, vars, "", "test", false, types.IDPrefixMol)
+	if err != nil {
+		t.Fatalf("spawnMolecule: %v", err)
+	}
+	root, err := s.GetIssue(ctx, result.NewEpicID)
+	if err != nil {
+		t.Fatalf("get root: %v", err)
+	}
+	if root.Title != "003-checkout (speckit)" {
+		t.Errorf("root title = %q, want %q", root.Title, "003-checkout (speckit)")
+	}
+	if root.Description != "Spec run for 003-checkout" {
+		t.Errorf("root description = %q, want %q", root.Description, "Spec run for 003-checkout")
+	}
+}
+
+// TestPourRootTitleFromFormulaFile loads root_title from TOML on disk, through
+// parse, extends and cook, as bd mol pour does.
+func TestPourRootTitleFromFormulaFile(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStoreWithPrefix(t, t.TempDir()+"/test.db", "mol")
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"speckit-feature": "formula = \"speckit-feature\"\nroot_title = \"{{feature}} (speckit)\"\n[vars.feature]\nrequired = true\n[[steps]]\nid = \"spec\"\ntitle = \"Spec\"\n",
+		"speckit-titled":  "formula = \"speckit-titled\"\nextends = [\"speckit-feature\"]\n[vars.title]\nrequired = true\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name+formula.FormulaExtTOML), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		formula   string
+		vars      map[string]string
+		wantTitle string
+	}{
+		{"speckit-feature", map[string]string{"feature": "003-checkout"}, "003-checkout (speckit)"},
+		// A child that declares its own title var keeps the GH#852 rule.
+		{"speckit-titled", map[string]string{"feature": "f", "title": "Own title"}, "Own title"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.formula, func(t *testing.T) {
+			subgraph, err := resolveAndCookFormulaWithVars(tt.formula, []string{dir}, nil)
+			if err != nil {
+				t.Fatalf("resolve and cook: %v", err)
+			}
+			result, err := spawnMolecule(ctx, s, subgraph, tt.vars, "", "test", false, types.IDPrefixMol)
+			if err != nil {
+				t.Fatalf("spawnMolecule: %v", err)
+			}
+			root, err := s.GetIssue(ctx, result.NewEpicID)
+			if err != nil {
+				t.Fatalf("get root: %v", err)
+			}
+			if root.Title != tt.wantTitle {
+				t.Errorf("root title = %q, want %q", root.Title, tt.wantTitle)
+			}
+		})
+	}
+}
+
+// TestCookPersistedProtoKeepsRootTitlePlaceholder checks bd cook --persist
+// stores root_title as a template that a later pour of the proto fills in.
+func TestCookPersistedProtoKeepsRootTitlePlaceholder(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStoreWithPrefix(t, t.TempDir()+"/test.db", "mol")
+
+	f, err := formula.NewParser().ParseTOML([]byte("formula = \"speckit-feature\"\nroot_title = \"{{feature}} (speckit)\"\nroot_description = \"Spec run for {{feature}}\"\n[vars.feature]\nrequired = true\n[[steps]]\nid = \"spec\"\ntitle = \"Spec\"\n"))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := cookFormula(ctx, s, f, "mol-speckit-feature"); err != nil {
+		t.Fatalf("cookFormula: %v", err)
+	}
+	proto, err := s.GetIssue(ctx, "mol-speckit-feature")
+	if err != nil {
+		t.Fatalf("get proto: %v", err)
+	}
+	if proto.Title != "{{feature}} (speckit)" || proto.Description != "Spec run for {{feature}}" {
+		t.Fatalf("proto root = %q / %q, want the root_title/root_description templates", proto.Title, proto.Description)
+	}
+
+	subgraph, err := loadTemplateSubgraph(ctx, s, "mol-speckit-feature")
+	if err != nil {
+		t.Fatalf("load proto: %v", err)
+	}
+	result, err := spawnMolecule(ctx, s, subgraph, map[string]string{"feature": "y"}, "", "test", false, types.IDPrefixMol)
+	if err != nil {
+		t.Fatalf("spawnMolecule: %v", err)
+	}
+	root, err := s.GetIssue(ctx, result.NewEpicID)
+	if err != nil {
+		t.Fatalf("get root: %v", err)
+	}
+	if root.Title != "y (speckit)" || root.Description != "Spec run for y" {
+		t.Errorf("poured root = %q / %q, want %q / %q", root.Title, root.Description, "y (speckit)", "Spec run for y")
+	}
+}
+
+func TestConvertToMultiLineStringsRootDescription(t *testing.T) {
+	got := convertToMultiLineStrings("root_description = \"line one\\nline two\"")
+	want := "root_description = \"\"\"\nline one\nline two\"\"\""
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestSubstituteFormulaVarsRootFields checks runtime-mode cook resolves the
+// root fields like every other templated field.
+func TestSubstituteFormulaVarsRootFields(t *testing.T) {
+	f := &formula.Formula{Formula: "f", RootTitle: "{{feature}} run", RootDescription: "for {{feature}}"}
+	substituteFormulaVars(f, map[string]string{"feature": "x"})
+	if f.RootTitle != "x run" || f.RootDescription != "for x" {
+		t.Errorf("root = %q / %q, want %q / %q", f.RootTitle, f.RootDescription, "x run", "for x")
 	}
 }
 

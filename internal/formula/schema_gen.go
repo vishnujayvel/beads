@@ -269,6 +269,26 @@ Convention: mol-<name> for molecules, exp-<name> for expansions.`,
 				Doc:      `Description explains what this formula does.`,
 			},
 			{
+				Name:     "RootTitle",
+				Type:     "string",
+				JSONName: "root_title",
+				Doc: `RootTitle is the title of the root issue a pour or wisp creates. It may
+use {{vars}}, e.g. "{{feature}} (speckit)". When unset, a declared var
+named "title" is the root title, else the formula name. A formula that
+extends others inherits the first parent's root_title unless it sets
+its own or declares a "title" var.`,
+			},
+			{
+				Name:     "RootDescription",
+				Type:     "string",
+				JSONName: "root_description",
+				Doc: `RootDescription is the description of the root issue a pour or wisp
+creates. It may use {{vars}}. When unset, a declared var named "desc" is
+the root description, else the formula description. A formula that
+extends others inherits the first parent's root_description unless it
+sets its own, declares a "desc" var, or sets its own description.`,
+			},
+			{
 				Name:     "Version",
 				Type:     "int",
 				JSONName: "version",

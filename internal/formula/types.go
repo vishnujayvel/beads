@@ -77,6 +77,20 @@ type Formula struct {
 	// Description explains what this formula does.
 	Description string `json:"description,omitempty"`
 
+	// RootTitle is the title of the root issue a pour or wisp creates. It may
+	// use {{vars}}, e.g. "{{feature}} (speckit)". When unset, a declared var
+	// named "title" is the root title, else the formula name. A formula that
+	// extends others inherits the first parent's root_title unless it sets
+	// its own or declares a "title" var.
+	RootTitle string `json:"root_title,omitempty" toml:"root_title,omitempty"`
+
+	// RootDescription is the description of the root issue a pour or wisp
+	// creates. It may use {{vars}}. When unset, a declared var named "desc" is
+	// the root description, else the formula description. A formula that
+	// extends others inherits the first parent's root_description unless it
+	// sets its own, declares a "desc" var, or sets its own description.
+	RootDescription string `json:"root_description,omitempty" toml:"root_description,omitempty"`
+
 	// Version is the schema version (currently 1).
 	Version int `json:"version"`
 

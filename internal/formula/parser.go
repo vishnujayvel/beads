@@ -240,14 +240,16 @@ func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
 
 	// Build merged formula from parents
 	merged := &Formula{
-		Formula:     formula.Formula,
-		Description: formula.Description,
-		Version:     formula.Version,
-		Type:        formula.Type,
-		Source:      formula.Source,
-		Vars:        make(map[string]*VarDef),
-		Steps:       nil,
-		Compose:     nil,
+		Formula:         formula.Formula,
+		Description:     formula.Description,
+		RootTitle:       formula.RootTitle,
+		RootDescription: formula.RootDescription,
+		Version:         formula.Version,
+		Type:            formula.Type,
+		Source:          formula.Source,
+		Vars:            make(map[string]*VarDef),
+		Steps:           nil,
+		Compose:         nil,
 	}
 
 	// Apply each parent in order
@@ -275,6 +277,15 @@ func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
 
 		// Merge parent compose rules
 		merged.Compose = mergeComposeRules(merged.Compose, parent.Compose)
+
+		// The first parent's root fields fill the child's unless the child
+		// names its own root title or description (see inheritRootTitle).
+		if merged.RootTitle == "" && inheritRootTitle(formula) {
+			merged.RootTitle = parent.RootTitle
+		}
+		if merged.RootDescription == "" && inheritRootDescription(formula) {
+			merged.RootDescription = parent.RootDescription
+		}
 	}
 
 	// Apply child overrides
@@ -298,6 +309,21 @@ func (p *Parser) Resolve(formula *Formula) (*Formula, error) {
 	}
 
 	return merged, nil
+}
+
+// inheritRootTitle reports whether a child formula takes a parent's
+// root_title: only when it sets neither its own root_title nor a "title" var,
+// either of which already names its root.
+func inheritRootTitle(child *Formula) bool {
+	_, hasTitleVar := child.Vars["title"]
+	return child.RootTitle == "" && !hasTitleVar
+}
+
+// inheritRootDescription is inheritRootTitle for root_description, where a
+// "desc" var or the child's own description also names its root.
+func inheritRootDescription(child *Formula) bool {
+	_, hasDescVar := child.Vars["desc"]
+	return child.RootDescription == "" && !hasDescVar && child.Description == ""
 }
 
 // loadFormula loads a formula by name from search paths.
@@ -416,8 +442,11 @@ func ExtractVariables(formula *Formula) []string {
 		}
 	}
 
-	// Extract from formula fields
+	// Extract from formula fields. The description is scanned even when a
+	// root field replaces it on the root: cook still emits it.
 	extract(formula.Description)
+	extract(formula.RootTitle)
+	extract(formula.RootDescription)
 
 	// Extract from steps. The fields scanned here must stay in sync with the
 	// fields substituteStepVars (cook) and cloneSubgraphInto (pour) resolve -

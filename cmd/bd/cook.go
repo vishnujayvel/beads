@@ -429,6 +429,28 @@ func runCook(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// formulaRootTitleAndDescription returns the root issue's title and
+// description templates: the formula's root_title/root_description, else the
+// {{title}}/{{desc}} placeholder when that var is declared (GH#852), else the
+// formula name and description. Placeholders resolve at pour, or at cook in
+// runtime mode.
+func formulaRootTitleAndDescription(f *formula.Formula) (title, desc string) {
+	title = f.Formula
+	if f.RootTitle != "" {
+		title = f.RootTitle
+	} else if _, hasTitle := f.Vars["title"]; hasTitle {
+		title = "{{title}}"
+	}
+
+	desc = f.Description
+	if f.RootDescription != "" {
+		desc = f.RootDescription
+	} else if _, hasDesc := f.Vars["desc"]; hasDesc {
+		desc = "{{desc}}"
+	}
+	return title, desc
+}
+
 // cookFormulaResult holds the result of cooking
 type cookFormulaResult struct {
 	ProtoID string
@@ -448,19 +470,7 @@ func cookFormulaToSubgraph(f *formula.Formula, protoID string) (*TemplateSubgrap
 	var issues []*types.Issue
 	var deps []*types.Dependency
 
-	// Determine root title: use {{title}} placeholder if the variable is defined,
-	// otherwise fall back to formula name (GH#852)
-	rootTitle := f.Formula
-	if _, hasTitle := f.Vars["title"]; hasTitle {
-		rootTitle = "{{title}}"
-	}
-
-	// Determine root description: use {{desc}} placeholder if the variable is defined,
-	// otherwise fall back to formula description (GH#852)
-	rootDesc := f.Description
-	if _, hasDesc := f.Vars["desc"]; hasDesc {
-		rootDesc = "{{desc}}"
-	}
+	rootTitle, rootDesc := formulaRootTitleAndDescription(f)
 
 	// Create root proto molecule
 	rootIssue := &types.Issue{
@@ -989,19 +999,7 @@ func cookFormula(ctx context.Context, s storage.DoltStorage, f *formula.Formula,
 	var deps []*types.Dependency
 	var labels []struct{ issueID, label string }
 
-	// Determine root title: use {{title}} placeholder if the variable is defined,
-	// otherwise fall back to formula name (GH#852)
-	rootTitle := f.Formula
-	if _, hasTitle := f.Vars["title"]; hasTitle {
-		rootTitle = "{{title}}"
-	}
-
-	// Determine root description: use {{desc}} placeholder if the variable is defined,
-	// otherwise fall back to formula description (GH#852)
-	rootDesc := f.Description
-	if _, hasDesc := f.Vars["desc"]; hasDesc {
-		rootDesc = "{{desc}}"
-	}
+	rootTitle, rootDesc := formulaRootTitleAndDescription(f)
 
 	// Create root proto molecule using provided protoID (may include prefix)
 	rootIssue := &types.Issue{
@@ -1305,6 +1303,8 @@ func printFormulaSteps(steps []*formula.Step, indent string) {
 func substituteFormulaVars(f *formula.Formula, vars map[string]string) {
 	// Substitute in top-level fields
 	f.Description = substituteVariables(f.Description, vars)
+	f.RootTitle = substituteVariables(f.RootTitle, vars)
+	f.RootDescription = substituteVariables(f.RootDescription, vars)
 
 	// Substitute in all steps recursively
 	substituteStepVars(f.Steps, vars)
