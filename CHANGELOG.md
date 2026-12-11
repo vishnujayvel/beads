@@ -75,6 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   extract an issue id or a title, or reads the removed attributes must change;
   `bd.command` is unchanged. (#8505)
 
+- **Telemetry spans no longer carry hook paths, provenance refs or error
+  text.** With telemetry on and spans exported, `hook.exec` recorded the hook
+  script's absolute path (`hook.path`, usually under `$HOME`, so it can name
+  the OS user), `storage.GetProvenanceByRef` recorded the ref you typed
+  (`bd.prov.ref`: a SHA, PR URL, transcript path or branch), and a failed
+  span recorded its error message (`exception.message` and the status
+  description), which can quote the input that failed. `hook.exec` now
+  records `hook.name` (`on_create`, `on_update`, `on_close`),
+  `GetProvenanceByRef` records no ref, and a failed span records only an error
+  class (`error.type`, `exception.type` and the status description: a name
+  such as `not_found` or `validation`, else the Go error type such as
+  `*exec.ExitError`). **Breaking for trace queries** that read `hook.path`,
+  `bd.prov.ref` or `exception.message`. (#8509)
+
 - **A committed `.beads/.env` can no longer copy your environment into bd's
   settings, set a command or bearer token by a name the deny list missed, or
   pick a file for bd to overwrite.**

@@ -8,11 +8,6 @@ import (
 	"encoding/json"
 	"os/exec"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
-
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -24,23 +19,8 @@ func (r *Runner) runHook(hookPath, event string, issue *types.Issue) (retErr err
 	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
 	defer cancel()
 
-	// Hooks are fire-and-forget so they have no parent span; we create a root span
-	// to track execution time and errors for observability.
-	tracer := otel.Tracer("github.com/steveyegge/beads/hooks")
-	ctx, span := tracer.Start(ctx, "hook.exec",
-		trace.WithAttributes(
-			attribute.String("hook.event", event),
-			attribute.String("hook.path", hookPath),
-			attribute.String("bd.issue_id", issue.ID),
-		),
-	)
-	defer func() {
-		if retErr != nil {
-			span.RecordError(retErr)
-			span.SetStatus(codes.Error, retErr.Error())
-		}
-		span.End()
-	}()
+	ctx, span := startHookSpan(ctx, hookPath, event, issue)
+	defer func() { endHookSpan(span, retErr) }()
 
 	issueJSON, err := json.Marshal(issue)
 	if err != nil {

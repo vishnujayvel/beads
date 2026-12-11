@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/telemetry/spanerr"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -109,8 +109,7 @@ func (s *InstrumentedStorage) done(ctx context.Context, span trace.Span, started
 	ms := Milliseconds(time.Since(started.at))
 	s.dur.Record(ctx, ms, started.metric)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		spanerr.Record(span, err)
 		s.errs.Add(ctx, 1, started.metric)
 	}
 	span.End()
@@ -574,8 +573,9 @@ func (s *InstrumentedStorage) GetProvenanceEvents(ctx context.Context, issueID, 
 }
 
 func (s *InstrumentedStorage) GetProvenanceByRef(ctx context.Context, ref string) ([]types.ProvenanceEvent, error) {
-	attrs := []attribute.KeyValue{attribute.String("bd.prov.ref", ref)}
-	ctx, span, t := s.op(ctx, "GetProvenanceByRef", attrs...)
+	// The ref is what the user typed (a SHA, PR URL, transcript path, branch);
+	// like GetIssueByExternalRef, record none of it (#8509).
+	ctx, span, t := s.op(ctx, "GetProvenanceByRef")
 	v, err := s.inner.GetProvenanceByRef(ctx, ref)
 	s.done(ctx, span, t, err)
 	return v, err

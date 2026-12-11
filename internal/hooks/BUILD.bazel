@@ -12,9 +12,28 @@ go_library(
     importpath = "github.com/steveyegge/beads/internal/hooks",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/telemetry/spanerr",
         "//internal/types",
+        "@io_opentelemetry_go_otel//:otel",
         "@io_opentelemetry_go_otel//attribute",
         "@io_opentelemetry_go_otel_trace//:trace",
+    ],
+)
+
+go_test(
+    name = "hooks_test",
+    srcs = [
+        "hooks_otel_test.go",
+        "hooks_span_unix_test.go",
+        "hooks_test.go",
+        "hooks_wasm_test.go",
+        "wait_test.go",
+    ],
+    embed = [":hooks"],
+    deps = [
+        "//internal/types",
+        "@io_opentelemetry_go_otel_sdk//trace",
+        "@io_opentelemetry_go_otel_sdk//trace/tracetest",
     ] + select({
         "@rules_go//go/platform:aix_ppc64": [
             "@io_opentelemetry_go_otel//:otel",
@@ -86,6 +105,7 @@ go_library(
         ],
         "@rules_go//go/platform:js_wasm": [
             "@io_opentelemetry_go_otel//:otel",
+            "@io_opentelemetry_go_otel//attribute",
             "@io_opentelemetry_go_otel//codes",
         ],
         "@rules_go//go/platform:linux_386": [
@@ -170,45 +190,6 @@ go_library(
         ],
         "@rules_go//go/platform:solaris_amd64": [
             "@io_opentelemetry_go_otel//:otel",
-            "@io_opentelemetry_go_otel//codes",
-        ],
-        "@rules_go//go/platform:windows_386": [
-            "@io_opentelemetry_go_otel//:otel",
-            "@io_opentelemetry_go_otel//codes",
-        ],
-        "@rules_go//go/platform:windows_amd64": [
-            "@io_opentelemetry_go_otel//:otel",
-            "@io_opentelemetry_go_otel//codes",
-        ],
-        "@rules_go//go/platform:windows_arm": [
-            "@io_opentelemetry_go_otel//:otel",
-            "@io_opentelemetry_go_otel//codes",
-        ],
-        "@rules_go//go/platform:windows_arm64": [
-            "@io_opentelemetry_go_otel//:otel",
-            "@io_opentelemetry_go_otel//codes",
-        ],
-        "//conditions:default": [],
-    }),
-)
-
-go_test(
-    name = "hooks_test",
-    srcs = [
-        "hooks_otel_test.go",
-        "hooks_test.go",
-        "hooks_wasm_test.go",
-        "wait_test.go",
-    ],
-    embed = [":hooks"],
-    deps = [
-        "//internal/types",
-        "@io_opentelemetry_go_otel_sdk//trace",
-        "@io_opentelemetry_go_otel_sdk//trace/tracetest",
-    ] + select({
-        "@rules_go//go/platform:js_wasm": [
-            "@io_opentelemetry_go_otel//:otel",
-            "@io_opentelemetry_go_otel//attribute",
             "@io_opentelemetry_go_otel//codes",
         ],
         "//conditions:default": [],

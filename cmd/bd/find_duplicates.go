@@ -21,10 +21,10 @@ import (
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/telemetry"
+	"github.com/steveyegge/beads/internal/telemetry/spanerr"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 )
 
 var findDuplicatesCmd = &cobra.Command{
@@ -510,8 +510,7 @@ func analyzeWithAI(ctx context.Context, client anthropic.Client, model anthropic
 		},
 	})
 	if err != nil {
-		aiSpan.RecordError(err)
-		aiSpan.SetStatus(codes.Error, err.Error())
+		spanerr.Record(aiSpan, err)
 		aiSpan.End()
 		fmt.Fprintf(os.Stderr, "Warning: AI analysis failed: %v\n", err)
 		// Fall back to mechanical scores

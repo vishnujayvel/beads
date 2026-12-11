@@ -197,26 +197,40 @@ Spans are only exported when `OTEL_TRACES_EXPORTER=console` — there is no trac
 | Attribute / Event | Description |
 |-------------------|-------------|
 | `hook.event` | Event type (`create`, `update`, `close`) |
-| `hook.path` | Absolute path to the script |
+| `hook.name` | The hook's file name (`on_create`, `on_update`, `on_close`), never its path |
 | `bd.issue_id` | ID of the triggering issue |
 | event `hook.stdout` | The script wrote to standard output |
 | event `hook.stderr` | The script wrote to standard error |
 
 The `hook.stdout` / `hook.stderr` events carry one attribute, `bytes` (how much
 the script wrote). The text is not exported: a hook receives the issue as JSON
-on stdin and often echoes or logs it.
+on stdin and often echoes or logs it. The script's absolute path is not
+exported either: the hooks directory is usually under your home directory, so
+the path can carry your OS user name.
+
+### Failed spans
+
+A failed span records the class of its error, never the error's text, because
+an error message can quote the input that failed (a rejected `bd batch` line, a
+SQL value, a hook's path, a tracker or model API reply). The class is the span
+attribute `error.type`, the `exception.type` of its `exception` event (which
+has no `exception.message`), and the status description. It is one of
+`canceled`, `deadline_exceeded`, `validation`, `not_found`, `not_initialized`
+or `unsupported`, else the Go type of the underlying error, for example
+`*exec.ExitError` for a hook that exited non-zero. The full message still goes
+to stderr, which bd does not export.
 
 ### Issue content
 
 Span attributes and events say what ran and count and time it: issue ids,
-actors, issue types, config and `kv` keys, provenance refs, branch and remote
-names, the hook path, and SQL statements with their `?` placeholders. Some of
+actors, issue types, config and `kv` keys, branch and remote names, the hook
+name, error classes, and SQL statements with their `?` placeholders. Some of
 these repeat what you typed: an issue id you named, an `--actor` value, a
-`bd kv set` key, a `bd provenance by-ref` ref or a branch name. They never
-carry issue content: no titles, descriptions, notes, labels, comments, close
-reasons, search text, commit messages or hook output, and `bd.args` never
-carries an argument or a flag value. A failed span records its error message,
-which can quote the input that failed.
+`bd kv set` key or a branch name. They never carry issue content: no titles,
+descriptions, notes, labels, comments, close reasons, search text, commit
+messages or hook output, and `bd.args` never carries an argument or a flag
+value. They carry no hook path, no `bd provenance by-ref` ref and no error
+text.
 
 ---
 

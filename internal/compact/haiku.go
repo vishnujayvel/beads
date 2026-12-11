@@ -17,9 +17,9 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/endpointtrust"
 	"github.com/steveyegge/beads/internal/telemetry"
+	"github.com/steveyegge/beads/internal/telemetry/spanerr"
 	"github.com/steveyegge/beads/internal/types"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -219,15 +219,13 @@ func (h *haikuClient) callWithRetry(ctx context.Context, prompt string) (string,
 		}
 
 		if !isRetryable(err) {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
+			spanerr.Record(span, err)
 			return "", fmt.Errorf("non-retryable error: %w", err)
 		}
 	}
 
 	if lastErr != nil {
-		span.RecordError(lastErr)
-		span.SetStatus(codes.Error, lastErr.Error())
+		spanerr.Record(span, lastErr)
 	}
 	return "", fmt.Errorf("failed after %d retries: %w", h.maxRetries+1, lastErr)
 }

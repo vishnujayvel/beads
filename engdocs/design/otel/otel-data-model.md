@@ -17,7 +17,7 @@ Telemetry is hard opt-in: nothing is emitted unless `BD_OTEL_ENABLED=true` is se
 
 All command spans automatically carry `bd.command`, `bd.version`, `bd.args` from startup context; `bd.actor` is added after actor resolution.
 
-**No issue content in any span (#8505).** Span attributes and events carry identifiers (issue ids, actors, issue types, config and slot keys, provenance refs, branch and remote names, the hook path), SQL text with its `?` placeholders, counts and durations, never issue content: no title, description, notes, label, comment, reason, search text, commit message or hook output. Some identifiers repeat what the user typed (an issue id, an `--actor` value, a `bd kv set` key, a provenance ref, a branch name); `bd.args` never carries an argument or a flag value. `TestEmbeddedTelemetryExportCarriesNoIssueContent` (`cmd/bd/telemetry_export_e2e_test.go`) runs a representative set of content-bearing verbs with the console exporters and fails on any marker in the export. Error messages are the exception: a failed span records the error text (`exception.message`, status description), which can quote the input that failed.
+**No issue content in any span (#8505).** Span attributes and events carry identifiers (issue ids, actors, issue types, config and slot keys, branch and remote names, the hook name), SQL text with its `?` placeholders, counts and durations, never issue content: no title, description, notes, label, comment, reason, search text, commit message or hook output. Some identifiers repeat what the user typed (an issue id, an `--actor` value, a `bd kv set` key, a branch name); `bd.args` never carries an argument or a flag value. `TestEmbeddedTelemetryExportCarriesNoIssueContent` (`cmd/bd/telemetry_export_e2e_test.go`) runs a representative set of content-bearing verbs with the console exporters and fails on any marker in the export. No span carries a hook path, a `GetProvenanceByRef` ref or error text (#8509): a failed span records only its error class (`error.type`, the `exception` event's `exception.type`, the status description) through `internal/telemetry/spanerr`, because an error message can quote the input that failed. A new span that can fail records through `spanerr.Record`, never `span.RecordError` or a status description built from `err.Error()`.
 
 ---
 
@@ -371,12 +371,12 @@ Emitted for DOLT_CHECKOUT operations.
 
 ### `hook.exec`
 
-Emitted for hook execution, as a root span (hooks run asynchronously, so the span has no parent). **Span only** — no metric counters or histograms exist for hooks. Duration aggregation is a Tier 3 roadmap item. On js/wasm builds hook execution is unsupported: the span is still emitted, and it ends with an error status (`hook execution is not supported on js/wasm`).
+Emitted for hook execution, as a root span (hooks run asynchronously, so the span has no parent). **Span only** — no metric counters or histograms exist for hooks. Duration aggregation is a Tier 3 roadmap item. On js/wasm builds hook execution is unsupported: the span is still emitted, and it ends with an error status whose class is `unsupported`.
 
 | Attribute | Type | Description |
 |---|---|---|
 | `hook.event` | string | Event type: `create`, `update` or `close` (the only hook events, run from `.beads/hooks/on_create`, `on_update`, `on_close`) |
-| `hook.path` | string | Path to the hook script |
+| `hook.name` | string | The hook's file name (`on_create`, `on_update`, `on_close`); never its path, which can carry the OS user name |
 | `bd.issue_id` | string | ID of triggering issue |
 
 Stdout/stderr are added as span **events** (not attributes), each only when non-empty:
@@ -464,7 +464,7 @@ The four `bd.db.pool_*` gauges are registered once per process (`poolSet` in `in
 
 ```
 host.name, bd.command, bd.version, bd.actor, db.operation, db.statement,
-bd.issue.id, bd.issue.type, hook.event, hook.path, bd.ai.model, bd.ai.operation,
+bd.issue.id, bd.issue.type, hook.event, hook.name, bd.ai.model, bd.ai.operation,
 sync.tracker
 ```
 
@@ -530,7 +530,7 @@ Every metric name, span name, and attribute listed in this document is backed by
 | `dolt.merge_with_strategy` | `dolt.merge_branch`, `dolt.merge_strategy`; `dolt.conflicts` | `store.go:6373`; conflicts at `store.go:6401` |
 | `dolt.branch` | `dolt.branch` | `store.go:6287-6290` |
 | `dolt.checkout` | `dolt.branch` | `store.go:6304-6307` |
-| `hook.exec` | `hook.event`, `hook.path`, `bd.issue_id` | `internal/hooks/hooks_unix.go:31`, `hooks_windows.go:30`, `hooks_wasm.go:20` |
+| `hook.exec` | `hook.event`, `hook.name`, `bd.issue_id` | `internal/hooks/hooks_otel.go` (`startHookSpan`) |
 | `hook.exec` events | `hook.stdout` / `hook.stderr` with `bytes` only | `internal/hooks/hooks_otel.go` (`addHookOutputEvents`) |
 | `anthropic.messages.new` | `bd.ai.model`, `bd.ai.operation` | `haiku.go:161-166` |
 | `anthropic.messages.new` | `bd.ai.input_tokens`, `bd.ai.output_tokens`, `bd.ai.attempts` | `haiku.go:199-203` |

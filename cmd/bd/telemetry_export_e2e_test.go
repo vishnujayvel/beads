@@ -19,6 +19,10 @@ import (
 // where the exporters write every span, span event, metric and the resource.
 // The root span's bd.args must be the command path and the flag names alone.
 //
+// It also covers #8509: a failing on_create hook exports hook.exec naming the
+// hook, never its absolute path, with its error class and not its error text,
+// and a provenance lookup exports no part of the ref it was given.
+//
 // Before the fix, bd.args carried the command line verbatim and the storage
 // spans carried search text (bd.query) and commit messages (db.commit_msg).
 func TestEmbeddedTelemetryExportCarriesNoIssueContent(t *testing.T) {
@@ -27,7 +31,7 @@ func TestEmbeddedTelemetryExportCarriesNoIssueContent(t *testing.T) {
 	}
 	t.Parallel()
 	bd := buildEmbeddedBD(t)
-	dir, _, _ := bdInit(t, bd, "--prefix", "otx", "--skip-hooks", "--skip-agents")
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "otx", "--skip-hooks", "--skip-agents")
 
 	// An inherited OTEL_* variable could disable the SDK or reshape the export.
 	plain := bdEnv(dir)
@@ -52,6 +56,19 @@ func TestEmbeddedTelemetryExportCarriesNoIssueContent(t *testing.T) {
 	comment1, comment2, label4 := marker("commentone"), marker("commenttwo"), marker("labelfour")
 	batchMessage, batchTitle, batchRetitle := marker("batchmessage"), marker("batchtitle"), marker("batchretitle")
 	closeReason := marker("closereason")
+	provRef := marker("provref")
+	hookOutput := marker("hookoutput")
+
+	// A hook that reads the issue, prints, and fails: hook.exec must carry
+	// neither its path nor anything from its exec error or output.
+	hooksDir := filepath.Join(beadsDir, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := "#!/bin/sh\ncat >/dev/null\necho " + hookOutput + "\necho " + hookOutput + " >&2\nexit 7\n"
+	if err := os.WriteFile(filepath.Join(hooksDir, "on_create"), []byte(hookScript), 0o755); err != nil { // #nosec G306 -- the hook must be executable
+		t.Fatal(err)
+	}
 
 	// exported runs bd with telemetry on and returns its decoded export,
 	// after checking that no marker reached stderr and that the command span
@@ -86,6 +103,22 @@ func TestEmbeddedTelemetryExportCarriesNoIssueContent(t *testing.T) {
 	if !exportHasMetrics(export) {
 		t.Errorf("bd create exported no metrics; the check above proves nothing about them")
 	}
+	hookSpan := findExportedSpan(export, "hook.exec")
+	if hookSpan == nil {
+		t.Fatalf("bd create exported no hook.exec span; the hook checks below prove nothing")
+	}
+	if got := exportedSpanAttr(hookSpan, "hook.name"); got != "on_create" {
+		t.Errorf("hook.exec hook.name = %q, want on_create", got)
+	}
+	if got := exportedSpanAttr(hookSpan, "hook.path"); got != "<absent>" {
+		t.Errorf("hook.exec hook.path = %q, want it absent", got)
+	}
+	if got := exportedSpanAttr(hookSpan, "error.type"); got != "*exec.ExitError" {
+		t.Errorf("hook.exec error.type = %q, want *exec.ExitError (the hook exits 7)", got)
+	}
+	if raw, _ := json.Marshal(hookSpan); strings.Contains(string(raw), hooksDir) || strings.Contains(string(raw), "exit status") {
+		t.Errorf("hook.exec exported the hook's path or its error text:\n%s", raw)
+	}
 
 	exported(t, "bd.command.update", "update --add-label --append-notes --description --title",
 		"update", id, "--title", newTitle, "--description", newDesc, "--append-notes", moreNotes, "--add-label", label3)
@@ -107,6 +140,17 @@ func TestEmbeddedTelemetryExportCarriesNoIssueContent(t *testing.T) {
 	}
 	exported(t, "bd.command.batch", "batch --file --message", "batch", "--message", batchMessage, "--file", batchFile)
 	exported(t, "bd.command.close", "close --reason", "close", id, "--reason", closeReason)
+
+	runBDOut(t, bd, dir, plain, "provenance", "record", "--issue", id, "--kind", "claim", "--source", "otx-test", "--ref", provRef)
+	out, export := exported(t, "bd.command.by-ref", "provenance by-ref --json", "provenance", "by-ref", "--json", provRef)
+	if !strings.Contains(out, id) {
+		t.Errorf("bd provenance by-ref %s did not find %s; the export it is checked against looked up nothing:\n%s", provRef, id, out)
+	}
+	if span := findExportedSpan(export, "storage.GetProvenanceByRef"); span == nil {
+		t.Errorf("bd provenance by-ref exported no storage.GetProvenanceByRef span; the ref check proves nothing about it")
+	} else if got := exportedSpanAttr(span, "bd.prov.ref"); got != "<absent>" {
+		t.Errorf("storage.GetProvenanceByRef bd.prov.ref = %q, want it absent", got)
+	}
 
 	// The markers really are in the database: the export is clean because
 	// telemetry left them out, not because the commands dropped them.

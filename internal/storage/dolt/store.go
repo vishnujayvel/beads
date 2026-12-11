@@ -37,7 +37,6 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -55,6 +54,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
+	"github.com/steveyegge/beads/internal/telemetry/spanerr"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -1194,10 +1194,7 @@ func spanSQL(q string) string {
 
 // endSpan records an error (if any) and ends the span.
 func endSpan(span trace.Span, err error) {
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-	}
+	spanerr.Record(span, err)
 	span.End()
 }
 
@@ -6756,7 +6753,7 @@ func (s *DoltStore) MergeWithStrategy(ctx context.Context, branch, strategy stri
 	// now the merge has concluded or failed on its own, so failing a
 	// concluded merge would only skip the is_blocked recompute below.
 	if resetErr := releaseMergeConn(ctx, conn); resetErr != nil {
-		span.RecordError(resetErr)
+		spanerr.Event(span, resetErr)
 	}
 	if len(conflicts) > 0 {
 		span.SetAttributes(attribute.Int("dolt.conflicts", len(conflicts)))
