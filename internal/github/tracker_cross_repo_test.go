@@ -1167,8 +1167,13 @@ func TestResolveRepositoryNames_FailedLookups(t *testing.T) {
 	// one's.
 	t.Run("other name/beads", func(t *testing.T) {
 		_, tr, store := newFailedLookupFixture(t, map[string]int{"/repos/old-owner/repo-b": http.StatusBadGateway})
-		for _, id := range []string{"bd-old4", "bd-old2", "bd-old3", "bd-old5"} {
-			ref := "https://github.com/Old-Owner/repo-b/issues/" + strings.TrimPrefix(id, "bd-old")
+		// Mixed case, and an API-host URL, name the same repository.
+		for id, ref := range map[string]string{
+			"bd-old2": "https://github.com/Old-Owner/repo-b/issues/2",
+			"bd-old3": "https://github.com/old-owner/Repo-B/issues/3",
+			"bd-old4": "https://api.github.com/repos/old-owner/repo-b/issues/4",
+			"bd-old5": "https://github.com/old-owner/repo-b/issues/5",
+		} {
 			store.issues[id] = &types.Issue{ID: id, Title: id, Status: types.StatusClosed,
 				IssueType: types.TypeTask, ExternalRef: &ref}
 		}
@@ -1179,7 +1184,7 @@ func TestResolveRepositoryNames_FailedLookups(t *testing.T) {
 		}
 		for _, want := range []string{
 			"5 beads link to it: bd-old1313, bd-old2, bd-old3, and 2 more",
-			"(list them with bd list --all --external-contains /old-owner/repo-b/issues/)",
+			"(list them with bd list --all --include-all-types --external-contains /old-owner/repo-b/issues/)",
 		} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not say %q", err, want)
@@ -1224,7 +1229,7 @@ func TestResolveRepositoryNames_FailedLookups(t *testing.T) {
 		stub.failHeader = map[string]http.Header{path: {"X-Github-Sso": {"required; url=" + sso}}}
 
 		err := tr.resolveRepositoryNames(ctx)
-		if want := "if its organization enforces SAML single sign-on, authorize the token at " + sso + "."; err == nil ||
+		if want := "if its organization enforces SAML single sign-on, authorize the token at <" + sso + ">."; err == nil ||
 			!strings.Contains(err.Error(), want) {
 			t.Errorf("resolveRepositoryNames() = %v, want an error saying %q", err, want)
 		}

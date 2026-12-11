@@ -129,8 +129,8 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 // a 404. A 404 for the configured name leaves that name the only one.
 //
 // Any other failure (a 5xx, a dropped connection, a refused token, a rate
-// limit that outlasts the client's waits and retries) says nothing about a name, and going on as if it had would narrow
-// the scope: beads linked under the repository's other names would count as
+// limit that outlasts the client's waits and retries) says nothing about a
+// name, and going on as if it had would narrow the scope: beads linked under the repository's other names would count as
 // another repository's, so push and conflict detection would skip them while
 // github.last_sync moved past their local edits and past the remote edits a
 // pull gave to duplicate beads. Once the name resolved again, a later run
@@ -187,16 +187,16 @@ func (t *Tracker) resolveOtherName(ctx context.Context, other linkedRepository, 
 	var authErr *AuthError
 	if errors.As(err, &authErr) && authErr.SSOURL != "" {
 		access = "give the token read access to it, or, if its organization enforces SAML single sign-on, " +
-			"authorize the token at " + authErr.SSOURL
+			"authorize the token at <" + authErr.SSOURL + ">"
 	}
 	return &nameLookupError{err: err, msg: fmt.Sprintf("looking up repository %s on GitHub, which local beads link to: %s; "+
 		"until GitHub says which repository %s is, this command cannot tell whether those beads belong to %s, "+
 		"and syncing without them could lose their edits. %s (list them with "+
-		"bd list --all --external-contains /%s/issues/). If the failure is temporary, run the command again. "+
+		"bd list --all --include-all-types --external-contains /%s/issues/). If the failure is temporary, run the command again. "+
 		"If %s is another repository and GitHub refuses this token for it (a 403), %s. If it is a "+
 		"former name of %s, relinking those beads to their issues' current URLs "+
 		"(bd update <id> --external-ref <url>) also ends this lookup",
-		name, strings.TrimRight(err.Error(), ". "), name, configured, other.describeBeads(), name, name, access, configured)}
+		name, strings.TrimSuffix(err.Error(), "."), name, configured, other.describeBeads(), name, name, access, configured)}
 }
 
 // nameLookupError is a failed lookup of another repository name, with its

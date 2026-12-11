@@ -1696,7 +1696,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`bd github` says which beads a failed repository-name lookup holds up,
   and how to list them.** When GitHub gives no answer for another name local
   beads link under, the error now counts those beads, names the first three
-  and gives `bd list --all --external-contains /<owner>/<repo>/issues/`. For
+  and gives `bd list --all --include-all-types --external-contains
+  /<owner>/<repo>/issues/`. For
   a 403 from an organization that enforces SAML single sign-on, it gives
   GitHub's `X-GitHub-SSO` authorization URL. It says "this command" (the
   lookup runs for `push` and `pull` too) and no longer prints ".;" when
