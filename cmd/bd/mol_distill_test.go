@@ -74,3 +74,92 @@ func TestApplyReplacementsWordBoundary(t *testing.T) {
 		})
 	}
 }
+
+// TestDistillRootTitleAndDescription checks which root fields distill writes:
+// only those pour would otherwise fill differently from the epic.
+func TestDistillRootTitleAndDescription(t *testing.T) {
+	tests := []struct {
+		name         string
+		rootTitle    string
+		rootDesc     string
+		replacements map[string]string
+		wantTitle    string
+		wantDesc     string
+	}{
+		{
+			name:      "title_differs_from_formula_name",
+			rootTitle: "Release v1.2",
+			rootDesc:  "Ship it",
+			wantTitle: "Release v1.2",
+		},
+		{
+			name:      "title_equals_formula_name",
+			rootTitle: "release-flow",
+			rootDesc:  "Ship it",
+		},
+		{
+			name:      "empty_title",
+			rootTitle: "",
+		},
+		{
+			name:         "var_only_in_root_title",
+			rootTitle:    "003-checkout (speckit)",
+			replacements: map[string]string{"003-checkout": "feature"},
+			wantTitle:    "{{feature}} (speckit)",
+		},
+		{
+			name:         "title_var_covers_whole_title",
+			rootTitle:    "Fix login",
+			replacements: map[string]string{"Fix login": "title"},
+		},
+		{
+			name:         "title_var_covers_part_of_title",
+			rootTitle:    "Fix login now",
+			replacements: map[string]string{"Fix login": "title"},
+			wantTitle:    "{{title}} now",
+		},
+		{
+			name:         "desc_var_covers_part_of_description",
+			rootTitle:    "release-flow",
+			rootDesc:     "Notes: tag v2",
+			replacements: map[string]string{"v2": "desc"},
+			wantDesc:     "Notes: tag {{desc}}",
+		},
+		{
+			name:         "desc_var_covers_whole_description",
+			rootTitle:    "release-flow",
+			rootDesc:     "tag v2",
+			replacements: map[string]string{"tag v2": "desc"},
+		},
+		{
+			name:         "title_var_not_in_title_keeps_title_var",
+			rootTitle:    "Release v1.2",
+			replacements: map[string]string{"login": "title"},
+		},
+		{
+			name:         "desc_var_not_in_description_keeps_desc_var",
+			rootTitle:    "release-flow",
+			rootDesc:     "Ship it",
+			replacements: map[string]string{"login": "desc"},
+		},
+		{
+			name:         "desc_var_with_empty_description",
+			rootTitle:    "release-flow",
+			replacements: map[string]string{"x": "desc"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := &types.Issue{ID: "root", Title: tt.rootTitle, Description: tt.rootDesc}
+			subgraph := &TemplateSubgraph{Root: root, Issues: []*types.Issue{root}}
+			f := subgraphToFormula(subgraph, "release-flow", tt.replacements)
+			if f.RootTitle != tt.wantTitle {
+				t.Errorf("RootTitle = %q, want %q", f.RootTitle, tt.wantTitle)
+			}
+			if f.RootDescription != tt.wantDesc {
+				t.Errorf("RootDescription = %q, want %q", f.RootDescription, tt.wantDesc)
+			}
+		})
+	}
+}

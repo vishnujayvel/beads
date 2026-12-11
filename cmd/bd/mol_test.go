@@ -3585,3 +3585,139 @@ func advanceForTest(ctx context.Context, s storage.DoltStorage, closedStepID str
 	}
 	return continueResultOf(result), nil
 }
+
+// TestDistillRoundTripKeepsRootTitle pours a formula, distills the molecule
+// back into a formula file and pours that with a new value: the root title and
+// description follow the epic, not the distilled formula's name.
+func TestDistillRoundTripKeepsRootTitle(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStoreWithPrefix(t, t.TempDir()+"/test.db", "mol")
+
+	pour := func(t *testing.T, f *formula.Formula, vars map[string]string) *types.Issue {
+		t.Helper()
+		subgraph, err := cookFormulaToSubgraphWithVars(f, f.Formula, f.Vars)
+		if err != nil {
+			t.Fatalf("cook: %v", err)
+		}
+		for _, name := range extractRequiredVariables(subgraph) {
+			if _, ok := vars[name]; !ok {
+				t.Fatalf("pour needs var %q, not given", name)
+			}
+		}
+		result, err := spawnMolecule(ctx, s, subgraph, applyVariableDefaults(vars, subgraph), "", "test", false, types.IDPrefixMol)
+		if err != nil {
+			t.Fatalf("spawnMolecule: %v", err)
+		}
+		root, err := s.GetIssue(ctx, result.NewEpicID)
+		if err != nil {
+			t.Fatalf("get root: %v", err)
+		}
+		return root
+	}
+
+	original := &formula.Formula{
+		Formula:         "speckit-feature",
+		RootTitle:       "{{feature}} (speckit)",
+		RootDescription: "Spec run for {{feature}}",
+		Version:         1,
+		Type:            formula.TypeWorkflow,
+		Vars:            map[string]*formula.VarDef{"feature": {Required: true}},
+		Steps:           []*formula.Step{{ID: "spec", Title: "Write the spec", Type: "task"}},
+	}
+	first := pour(t, original, map[string]string{"feature": "003-checkout"})
+
+	subgraph, err := loadTemplateSubgraph(ctx, s, first.ID)
+	if err != nil {
+		t.Fatalf("load molecule: %v", err)
+	}
+	distilled := subgraphToFormula(subgraph, "speckit-again", map[string]string{"003-checkout": "feature"})
+	data, err := json.Marshal(distilled)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	parsed, err := formula.NewParser().Parse(data)
+	if err != nil {
+		t.Fatalf("parse distilled formula: %v\n%s", err, data)
+	}
+	if parsed.RootTitle != "{{feature}} (speckit)" {
+		t.Errorf("distilled root_title = %q, want %q", parsed.RootTitle, "{{feature}} (speckit)")
+	}
+
+	second := pour(t, parsed, map[string]string{"feature": "004-payments"})
+	if second.Title != "004-payments (speckit)" {
+		t.Errorf("re-poured root title = %q, want %q", second.Title, "004-payments (speckit)")
+	}
+	if second.Description != "Spec run for 004-payments" {
+		t.Errorf("re-poured root description = %q, want %q", second.Description, "Spec run for 004-payments")
+	}
+}
+
+// TestDistilledFormulaCooksRootFromEpic distills a poured molecule's subgraph,
+// writes and parses the formula JSON and cooks it again, without a store.
+func TestDistilledFormulaCooksRootFromEpic(t *testing.T) {
+	tests := []struct {
+		name         string
+		epicTitle    string
+		epicDesc     string
+		replacements map[string]string
+		wantTitle    string
+		wantDesc     string
+		wantRequired []string
+	}{
+		{
+			name:         "var_only_in_root_title",
+			epicTitle:    "003-checkout (speckit)",
+			epicDesc:     "Spec run",
+			replacements: map[string]string{"003-checkout": "feature"},
+			wantTitle:    "{{feature}} (speckit)",
+			wantDesc:     "Spec run",
+			wantRequired: []string{"feature"},
+		},
+		{
+			name:         "desc_var_inside_description",
+			epicTitle:    "Release v1.2",
+			epicDesc:     "Notes for v1.2: tag it",
+			replacements: map[string]string{"v1.2": "desc"},
+			wantTitle:    "Release {{desc}}",
+			wantDesc:     "Notes for {{desc}}: tag it",
+			wantRequired: []string{"desc"},
+		},
+		{
+			name:         "no_vars",
+			epicTitle:    "Release v1.2",
+			epicDesc:     "Ship it",
+			wantTitle:    "Release v1.2",
+			wantDesc:     "Ship it",
+			wantRequired: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := &types.Issue{ID: "mol-root", Title: tt.epicTitle, Description: tt.epicDesc, IssueType: types.TypeEpic}
+			step := &types.Issue{ID: "mol-step", Title: "Write the spec", IssueType: types.TypeTask}
+			epic := &TemplateSubgraph{Root: root, Issues: []*types.Issue{root, step}}
+
+			data, err := json.Marshal(subgraphToFormula(epic, "distilled", tt.replacements))
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			parsed, err := formula.NewParser().Parse(data)
+			if err != nil {
+				t.Fatalf("parse: %v\n%s", err, data)
+			}
+			cooked, err := cookFormulaToSubgraphWithVars(parsed, parsed.Formula, parsed.Vars)
+			if err != nil {
+				t.Fatalf("cook: %v", err)
+			}
+			if cooked.Root.Title != tt.wantTitle {
+				t.Errorf("cooked root title = %q, want %q", cooked.Root.Title, tt.wantTitle)
+			}
+			if cooked.Root.Description != tt.wantDesc {
+				t.Errorf("cooked root description = %q, want %q", cooked.Root.Description, tt.wantDesc)
+			}
+			if got := extractRequiredVariables(cooked); strings.Join(got, ",") != strings.Join(tt.wantRequired, ",") {
+				t.Errorf("required vars = %v, want %v", got, tt.wantRequired)
+			}
+		})
+	}
+}

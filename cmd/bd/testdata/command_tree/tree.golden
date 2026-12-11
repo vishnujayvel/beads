@@ -5646,6 +5646,9 @@ bd mol distill
     |   1. Loads the existing epic and all its children
     |   2. Converts the structure to a .formula.json file
     |   3. Replaces concrete values with {{variable}} placeholders (via --var flags)
+    |   4. Writes root_title (and root_description) when pour would otherwise
+    |      title or describe the new root differently from the epic; a declared
+    |      title or desc var still fills its field unless the epic's text uses it
     |
     | Use cases:
     |   - Team develops good workflow organically, wants to reuse it

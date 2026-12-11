@@ -28,6 +28,9 @@ The distill command:
   1. Loads the existing epic and all its children
   2. Converts the structure to a .formula.json file
   3. Replaces concrete values with {{variable}} placeholders (via --var flags)
+  4. Writes root_title (and root_description) when pour would otherwise
+     title or describe the new root differently from the epic; a declared
+     title or desc var still fills its field unless the epic's text uses it
 
 Use cases:
   - Team develops good workflow organically, wants to reuse it
@@ -58,6 +61,7 @@ type DistillResult struct {
 	FormulaPath string   `json:"formula_path"`
 	Steps       int      `json:"steps"`     // number of steps in formula
 	Variables   []string `json:"variables"` // variables introduced
+	RootTitle   string   `json:"root_title,omitempty"`
 }
 
 // collectSubgraphText gathers all searchable text from a molecule subgraph
@@ -193,6 +197,11 @@ func distillSubgraph(epicID string, subgraph *TemplateSubgraph, in molDistillInp
 		fmt.Printf("\nDry run: would distill %d steps from %s into formula\n\n", countSteps(f.Steps), epicID)
 		fmt.Printf("Formula: %s\n", formulaName)
 		fmt.Printf("Output: %s\n", outputPath)
+		rootTitle, _ := formulaRootTitleAndDescription(f)
+		fmt.Printf("Root title: %s\n", rootTitle)
+		if f.RootDescription != "" {
+			fmt.Printf("Root description: %s\n", f.RootDescription)
+		}
 		if len(replacements) > 0 {
 			fmt.Printf("\nVariables:\n")
 			for value, varName := range replacements {
@@ -224,6 +233,7 @@ func distillSubgraph(epicID string, subgraph *TemplateSubgraph, in molDistillInp
 		FormulaPath: outputPath,
 		Steps:       countSteps(f.Steps),
 		Variables:   getVarNames(replacements),
+		RootTitle:   f.RootTitle,
 	}
 
 	if jsonOutput {
@@ -372,7 +382,7 @@ func subgraphToFormula(subgraph *TemplateSubgraph, name string, replacements map
 		}
 	}
 
-	return &formula.Formula{
+	f := &formula.Formula{
 		Formula:     name,
 		Description: applyReplacements(subgraph.Root.Description),
 		Version:     1,
@@ -380,6 +390,28 @@ func subgraphToFormula(subgraph *TemplateSubgraph, name string, replacements map
 		Vars:        vars,
 		Steps:       steps,
 	}
+	setDistilledRootText(f, applyReplacements(subgraph.Root.Title), f.Description)
+	return f
+}
+
+// setDistilledRootText sets root_title and root_description where pour would
+// otherwise title or describe the root differently from the distilled epic.
+// A declared title or desc var keeps filling its field unless the epic's text
+// uses that var.
+func setDistilledRootText(f *formula.Formula, title, desc string) {
+	defaultTitle, defaultDesc := formulaRootTitleAndDescription(f)
+	f.RootTitle = distilledRootField(f, title, defaultTitle, "title")
+	f.RootDescription = distilledRootField(f, desc, defaultDesc, "desc")
+}
+
+func distilledRootField(f *formula.Formula, text, defaultText, varName string) string {
+	if text == "" || text == defaultText {
+		return ""
+	}
+	if _, declared := f.Vars[varName]; declared && !strings.Contains(text, "{{"+varName+"}}") {
+		return ""
+	}
+	return text
 }
 
 func init() {

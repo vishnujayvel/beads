@@ -197,7 +197,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   var convention, then the formula name and description. A formula that
   `extends` others inherits the first parent's value unless it sets its own
   root field or the matching `title`/`desc` var (or, for the description, its
-  own `description`). (#8657)
+  own `description`). `bd mol distill` now writes `root_title` whenever pour
+  would title the root differently from the epic (nearly always, since the
+  default formula name is the epic title in lowercase with hyphens), and
+  `root_description` when a `desc` var appears inside the epic's description,
+  so a pour of a distilled formula, or of a formula that extends it, titles
+  the root like the epic. A `title` or `desc` var the epic's text doesn't use
+  keeps filling its field as before. (#8657)
 
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
