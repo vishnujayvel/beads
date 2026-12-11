@@ -111,6 +111,30 @@ const hookTimeoutSeconds = 300
 // to its process group.
 const hookTimeoutKillAfterSeconds = 2
 
+// hookTimeoutRemappedStatus is the status the generated hook reports when bd
+// hooks run itself exits with the selected backend's deadline status: still a
+// failure, but not one the hook can read as a timeout.
+const hookTimeoutRemappedStatus = 117
+
+// hookTimeoutRemapNotice is the stderr line that says a deadline status of
+// bd's own was remapped. It is placed in a single-quoted shell word and in a
+// double-quoted Perl string, so it holds neither kind of quote.
+func hookTimeoutRemapNotice(status string) string {
+	return "beads: bd hooks run exited " + status + " on its own, the status a timeout would have; reporting " +
+		fmt.Sprintf("%d", hookTimeoutRemappedStatus) + " instead"
+}
+
+// hookTimeoutStatusShim is the sh -c script the coreutils backend runs bd
+// under, inside the timed region: it remaps a 124 of bd's own, so a 124 the
+// hook sees can only be the helper's. GNU timeout signals the whole process
+// group at the deadline, and the shim's trap keeps the shim waiting for bd
+// instead of dying first, so the helper still returns only once bd has
+// exited. A caught signal is reset to the default in bd. The script sits in a
+// single-quoted shell word, so it holds no single quote.
+var hookTimeoutStatusShim = `trap : HUP INT TERM; _bd_s=0; "$@" || _bd_s=$?; ` +
+	`if [ "$_bd_s" -eq 124 ]; then echo >&2 "` + hookTimeoutRemapNotice("124") + `"; _bd_s=` +
+	fmt.Sprintf("%d", hookTimeoutRemappedStatus) + `; fi; exit "$_bd_s"`
+
 // generateHookSection returns the marked section content for a given hook name.
 // The section is self-contained: it checks for bd availability, runs the hook
 // via 'bd hooks run', and propagates exit codes — without preventing any user
@@ -147,6 +171,13 @@ const hookTimeoutKillAfterSeconds = 2
 //     status. SIGHUP, SIGINT and SIGTERM that reach the supervisor are passed
 //     on to the group: a Ctrl-C signals the terminal's process group, which no
 //     longer holds bd.
+//   - Only the helper reports its deadline status (GH#7087). bd hooks run
+//     can exit 124 or 142 on its own (it passes the chained hook's status
+//     through), and a bd killed by a stray SIGALRM dies with 142, so those
+//     come back as hookTimeoutRemappedStatus with a notice: under coreutils a
+//     sh -c shim between the helper and bd remaps bd's 124 (see
+//     hookTimeoutStatusShim), and the Perl supervisor remaps bd's 142 when its
+//     own alarm did not fire.
 //   - A deadline the selected backend reports (coreutils 124, the Perl
 //     supervisor's 142) warns and continues, except on pre-commit and
 //     pre-push with a runnable foreign <hook>.old: bd runs that chain, so
@@ -205,7 +236,7 @@ func generateHookSection(hookName string) string {
 		"  done\n" +
 		"  if [ -n \"$_bd_timeout_command\" ]; then\n" +
 		"    _bd_timeout_backend=coreutils\n" +
-		"    if \"$_bd_timeout_command\" -- \"$_bd_timeout\" bd hooks run " + hookName + " \"$@\"; then\n" +
+		"    if \"$_bd_timeout_command\" -- \"$_bd_timeout\" sh -c '" + hookTimeoutStatusShim + "' _bd_timeout_shim bd hooks run " + hookName + " \"$@\"; then\n" +
 		"      _bd_exit=0\n" +
 		"    else\n" +
 		"      _bd_exit=$?\n" +
@@ -224,7 +255,9 @@ func generateHookSection(hookName string) string {
 		"      $done = waitpid $pid, 0;\n" +
 		"      alarm 0;\n" +
 		"      exit 142 if $sent;\n" +
-		"      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);\n" +
+		"      my $c = $? & 127 ? 128 + ($? & 127) : $? >> 8;\n" +
+		"      if ($c == 142) { warn \"" + hookTimeoutRemapNotice("142") + "\\n\"; $c = " + fmt.Sprintf("%d", hookTimeoutRemappedStatus) + " }\n" +
+		"      exit $c;\n" +
 		"    ' -- \"$_bd_timeout\" bd hooks run " + hookName + " \"$@\"; then\n" +
 		"      _bd_exit=0\n" +
 		"    else\n" +

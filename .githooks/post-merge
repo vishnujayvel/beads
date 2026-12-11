@@ -30,7 +30,7 @@ if command -v bd >/dev/null 2>&1; then
   done
   if [ -n "$_bd_timeout_command" ]; then
     _bd_timeout_backend=coreutils
-    if "$_bd_timeout_command" -- "$_bd_timeout" bd hooks run post-merge "$@"; then
+    if "$_bd_timeout_command" -- "$_bd_timeout" sh -c 'trap : HUP INT TERM; _bd_s=0; "$@" || _bd_s=$?; if [ "$_bd_s" -eq 124 ]; then echo >&2 "beads: bd hooks run exited 124 on its own, the status a timeout would have; reporting 117 instead"; _bd_s=117; fi; exit "$_bd_s"' _bd_timeout_shim bd hooks run post-merge "$@"; then
       _bd_exit=0
     else
       _bd_exit=$?
@@ -49,7 +49,9 @@ if command -v bd >/dev/null 2>&1; then
       $done = waitpid $pid, 0;
       alarm 0;
       exit 142 if $sent;
-      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+      my $c = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+      if ($c == 142) { warn "beads: bd hooks run exited 142 on its own, the status a timeout would have; reporting 117 instead\n"; $c = 117 }
+      exit $c;
     ' -- "$_bd_timeout" bd hooks run post-merge "$@"; then
       _bd_exit=0
     else

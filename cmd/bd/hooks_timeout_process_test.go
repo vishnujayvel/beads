@@ -35,6 +35,16 @@ const hookProcessBDStub = hookProcessBDArgvReport + `exit "${HOOK_TEST_BD_EXIT:-
 const hookProcessKilledBDStub = hookProcessBDArgvReport + `kill -KILL $$
 `
 
+// hookProcessAlarmedBDStub dies by a SIGALRM that no timeout helper sent, after
+// it reports its argv. Its 128+14 is the Perl supervisor's deadline status, so
+// the supervisor must not pass it through as one.
+const hookProcessAlarmedBDStub = hookProcessBDArgvReport + `kill -ALRM $$
+`
+
+// hookProcessRemapNotice is the start of the line the generated hook prints
+// when bd hooks run itself exits with the selected backend's deadline status.
+const hookProcessRemapNotice = "beads: bd hooks run exited "
+
 // hookProcessLongRunningBDStub stands in for a bd stuck on work it runs in a
 // child process: runChainedHook runs the .old hook, pre-commit runs bd export,
 // and post-merge and post-checkout run bd import. It reacts to signals the way
@@ -78,6 +88,19 @@ while [ "$_bd_test_tick" -lt 60 ]; do
   "${HOOK_TEST_SLEEP:?}" 1 </dev/null >/dev/null 2>&1
   _bd_test_tick=$((_bd_test_tick + 1))
 done
+exit 97
+`
+
+// hookProcessSlowShutdownBDStub stands in for a bd that still has work to
+// finish after the deadline SIGTERM: like hookProcessLongRunningBDStub it
+// waits on a child that only the group signal ends, and then takes another
+// second before it exits 98. A helper that returns before bd does lets the
+// hook (and git) go on while bd is still running; the output order shows it.
+const hookProcessSlowShutdownBDStub = `#!/bin/sh
+trap '' ALRM
+trap 'printf "bd-caught-TERM\n"; "${HOOK_TEST_SLEEP:?}" 1 </dev/null >/dev/null 2>&1; printf "bd-finished-after-TERM\n"; exit 98' TERM
+printf 'long-running-bd-started\n'
+/bin/sh -c 'printf "bd-child-pid=%s\n" "$$"; exec "$1" 10 </dev/null >/dev/null 2>&1' bd-child "${HOOK_TEST_SLEEP:?}"
 exit 97
 `
 
@@ -128,6 +151,20 @@ printf 'helper=gtimeout\n'
 printf 'duration=<%s>\n' "$1"
 shift
 exec "$@"
+`
+
+// hookProcessGNUDeadlineStub stands in for GNU timeout whose deadline fired:
+// it runs the command it was given, then exits 124 whatever the command
+// returned, as the real helper does once it has signaled the command.
+const hookProcessGNUDeadlineStub = `#!/bin/sh
+if [ "${1-}" = "--version" ]; then
+  printf 'timeout (GNU coreutils) 9.99\n'
+  exit 0
+fi
+shift 2
+printf 'helper=timeout-deadline\n'
+"$@" || :
+exit 124
 `
 
 const hookProcessIncompatibleTimeoutStub = `#!/bin/sh
@@ -211,6 +248,8 @@ func TestGeneratedHookTimeoutProcessBoundary(t *testing.T) {
 	t.Run("real Perl supervisor kills a bd that survives TERM", testHookProcessRealPerlKillAfter)
 	t.Run("real Perl supervisor forwards signals to bd's process group", testHookProcessRealPerlForwardsSignals)
 	t.Run("real Perl supervisor preserves argv and status", testHookProcessRealPerlStatuses)
+	t.Run("real coreutils timeout preserves argv and status", testHookProcessRealTimeoutStatuses)
+	t.Run("real coreutils timeout waits for bd after the deadline", testHookProcessRealTimeoutWaitsForBD)
 	t.Run("Windows checkout rejects System32 timeout", testHookProcessWindowsSystemTimeoutCheckout)
 }
 
@@ -449,6 +488,7 @@ func testHookProcessPOSIXShell(t *testing.T) {
 
 func testHookProcessReservedStatuses(t *testing.T) {
 	gnu := []hookProcessFixture{{name: "timeout", body: hookProcessGNUTimeoutStub}}
+	gnuDeadline := []hookProcessFixture{{name: "timeout", body: hookProcessGNUDeadlineStub}}
 	perl := []hookProcessFixture{
 		{name: "timeout", body: hookProcessIncompatibleTimeoutStub},
 		{name: "gtimeout", body: hookProcessIncompatibleGtimeoutStub},
@@ -462,13 +502,20 @@ func testHookProcessReservedStatuses(t *testing.T) {
 		wantExit      int
 		wantWarning   bool
 		wantDBWarning bool
+		wantRemap     bool
 	}{
 		{name: "3 is preserved", fixtures: gnu, bdExit: 3, wantExit: 3},
-		{name: "GNU owns 124", fixtures: gnu, bdExit: 124, wantWarning: true},
+		{name: "GNU deadline 124 is a timeout", fixtures: gnuDeadline, bdExit: 0, wantWarning: true},
+		{name: "GNU deadline 124 is a timeout whatever bd returned", fixtures: gnuDeadline, bdExit: 37, wantWarning: true},
+		{name: "bd's own 124 under GNU fails as 117", fixtures: gnu, bdExit: 124, wantExit: 117, wantRemap: true},
+		{name: "GNU preserves 117", fixtures: gnu, bdExit: 117, wantExit: 117},
 		{name: "GNU preserves 137", fixtures: gnu, bdExit: 137, wantExit: 137},
 		{name: "GNU preserves 142", fixtures: gnu, bdExit: 142, wantExit: 142},
 		{name: "Perl preserves 124", fixtures: perl, bdExit: 124, wantExit: 124},
-		{name: "Perl owns 142", fixtures: perl, bdExit: 142, wantWarning: true},
+		// The stub passes bd's status through as the supervisor's own, so a
+		// 142 here is the supervisor's deadline; the real supervisor's remap
+		// of bd's own 142 is in testHookProcessRealPerlStatuses.
+		{name: "Perl supervisor 142 is a timeout", fixtures: perl, bdExit: 142, wantWarning: true},
 		{name: "direct preserves 124", fixtures: direct, bdExit: 124, wantExit: 124},
 		{name: "direct preserves 137", fixtures: direct, bdExit: 137, wantExit: 137},
 		{name: "direct preserves 142", fixtures: direct, bdExit: 142, wantExit: 142},
@@ -479,6 +526,9 @@ func testHookProcessReservedStatuses(t *testing.T) {
 			result := runGeneratedHookProcess(t, hookProcessCase{fixtures: tt.fixtures, bdExit: tt.bdExit})
 			if result.exitCode != tt.wantExit {
 				t.Errorf("generated hook exit = %d, want %d\n%s", result.exitCode, tt.wantExit, result.output)
+			}
+			if got := strings.Contains(result.output, hookProcessRemapNotice); got != tt.wantRemap {
+				t.Errorf("remap notice presence = %v, want %v\n%s", got, tt.wantRemap, result.output)
 			}
 			if got := strings.Contains(result.output, "timed out after"); got != tt.wantWarning {
 				t.Errorf("timeout warning presence = %v, want %v\n%s", got, tt.wantWarning, result.output)
@@ -502,7 +552,8 @@ const hookProcessChainRefusal = "is not known to have passed"
 // a runnable foreign chain, and on the other hooks, the deadline keeps its
 // warn-and-continue behavior.
 func testHookProcessDeadlineWithChainedGate(t *testing.T) {
-	gnu := []hookProcessFixture{{name: "timeout", body: hookProcessGNUTimeoutStub}}
+	gnu := []hookProcessFixture{{name: "timeout", body: hookProcessGNUDeadlineStub}}
+	gnuNatural := []hookProcessFixture{{name: "timeout", body: hookProcessGNUTimeoutStub}}
 	perl := []hookProcessFixture{
 		{name: "timeout", body: hookProcessIncompatibleTimeoutStub},
 		{name: "gtimeout", body: hookProcessIncompatibleGtimeoutStub},
@@ -541,7 +592,8 @@ func testHookProcessDeadlineWithChainedGate(t *testing.T) {
 		{name: "prepare-commit-msg continues", hookName: "prepare-commit-msg", fixtures: gnu, bdExit: 124, chainBody: foreign, wantWarn: true},
 		{name: "direct natural 124 stays a failure", hookName: "pre-push", fixtures: direct, bdExit: 124, chainBody: foreign, wantExit: 124},
 		{name: "direct natural 142 stays a failure", hookName: "pre-commit", fixtures: direct, bdExit: 142, chainBody: foreign, wantExit: 142},
-		{name: "GNU natural 142 stays a failure", hookName: "pre-push", fixtures: gnu, bdExit: 142, chainBody: foreign, wantExit: 142},
+		{name: "GNU natural 142 stays a failure", hookName: "pre-push", fixtures: gnuNatural, bdExit: 142, chainBody: foreign, wantExit: 142},
+		{name: "GNU natural 124 fails as 117", hookName: "pre-push", fixtures: gnuNatural, bdExit: 124, chainBody: foreign, wantExit: 117},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -751,13 +803,16 @@ func testHookProcessRealPerlStatuses(t *testing.T) {
 		wantExit      int
 		wantWarning   bool
 		wantDBWarning bool
+		wantRemap     bool
 	}{
 		{name: "success continues", bdExit: 0},
 		{name: "3 is preserved", bdExit: 3, wantExit: 3},
 		{name: "other status is preserved", bdExit: 37, wantExit: 37},
 		{name: "124 is preserved", bdExit: 124, wantExit: 124},
-		{name: "142 is reported as a timeout", bdExit: 142, wantWarning: true},
+		{name: "bd's own 142 fails as 117", bdExit: 142, wantExit: 117, wantRemap: true},
+		{name: "117 is preserved", bdExit: 117, wantExit: 117},
 		{name: "death by SIGKILL is reported as 137", bdBody: hookProcessKilledBDStub, wantExit: 137},
+		{name: "death by SIGALRM fails as 117", bdBody: hookProcessAlarmedBDStub, wantExit: 117, wantRemap: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -783,9 +838,96 @@ func testHookProcessRealPerlStatuses(t *testing.T) {
 			if got := strings.Contains(result.output, "database not initialized"); got != tt.wantDBWarning {
 				t.Errorf("database warning presence = %v, want %v\n%s", got, tt.wantDBWarning, result.output)
 			}
+			if got := strings.Contains(result.output, hookProcessRemapNotice); got != tt.wantRemap {
+				t.Errorf("remap notice presence = %v, want %v\n%s", got, tt.wantRemap, result.output)
+			}
 			assertHookProcessBDInvocation(t, result.output, "pre-push", args...)
 		})
 	}
+}
+
+// testHookProcessRealTimeoutStatuses is testHookProcessRealPerlStatuses on the
+// host's real coreutils timeout: bd's own status, signal deaths included, comes
+// back unchanged, except a 124 of bd's own, which the shim reports as 117 so
+// the hook cannot read it as the helper's deadline (GH#7087).
+func testHookProcessRealTimeoutStatuses(t *testing.T) {
+	_, helperDir := findHookProcessCoreutilsTimeout(t)
+	args := []string{"argument with space", "second-argument"}
+	tests := []struct {
+		name      string
+		bdBody    string
+		bdExit    int
+		wantExit  int
+		wantRemap bool
+	}{
+		{name: "success continues", bdExit: 0},
+		{name: "other status is preserved", bdExit: 37, wantExit: 37},
+		{name: "bd's own 124 fails as 117", bdExit: 124, wantExit: 117, wantRemap: true},
+		{name: "117 is preserved", bdExit: 117, wantExit: 117},
+		{name: "142 is preserved", bdExit: 142, wantExit: 142},
+		{name: "death by SIGKILL is reported as 137", bdBody: hookProcessKilledBDStub, wantExit: 137},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.bdBody != "" && runtime.GOOS == "windows" {
+				t.Skip("whether Git Bash reports an MSYS process's signal death is unverified")
+			}
+			for _, shell := range []struct {
+				name        string
+				shellOption string
+				usePOSIXSh  bool
+			}{{name: "bash set -eu", shellOption: "eu"}, {name: "sh", usePOSIXSh: true}} {
+				t.Run(shell.name, func(t *testing.T) {
+					result := runGeneratedHookProcess(t, hookProcessCase{
+						bdBody:      tt.bdBody,
+						bdExit:      tt.bdExit,
+						shellOption: shell.shellOption,
+						usePOSIXSh:  shell.usePOSIXSh,
+						pathTail:    helperDir,
+						args:        args,
+					})
+					if result.exitCode != tt.wantExit {
+						t.Errorf("generated hook exit = %d, want %d\n%s", result.exitCode, tt.wantExit, result.output)
+					}
+					if strings.Contains(result.output, "timed out after") {
+						t.Errorf("bd's own status was reported as a timeout\n%s", result.output)
+					}
+					if got := strings.Contains(result.output, hookProcessRemapNotice+"124"); got != tt.wantRemap {
+						t.Errorf("remap notice presence = %v, want %v\n%s", got, tt.wantRemap, result.output)
+					}
+					assertHookProcessBDInvocation(t, result.output, "pre-push", args...)
+				})
+			}
+		})
+	}
+}
+
+// testHookProcessRealTimeoutWaitsForBD drives the real coreutils deadline with
+// a bd that takes a second to finish after SIGTERM. The shim sits between the
+// helper and bd, so it must wait for bd rather than die on the group SIGTERM:
+// otherwise the helper returns, and the hook lets git go on, while bd still
+// runs.
+func testHookProcessRealTimeoutWaitsForBD(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("whether Git Bash's timeout signals an MSYS process group is unverified")
+	}
+	_, helperDir := findHookProcessCoreutilsTimeout(t)
+	timeout := "1"
+	result := runGeneratedHookProcess(t, hookProcessCase{
+		bdBody:    hookProcessSlowShutdownBDStub,
+		timeout:   &timeout,
+		pathTail:  helperDir,
+		sleepPath: findHookProcessSleep(t),
+	})
+	if result.exitCode != 0 {
+		t.Fatalf("generated hook exit = %d, want normalized timeout success\n%s", result.exitCode, result.output)
+	}
+	finished := strings.Index(result.output, "bd-finished-after-TERM")
+	warned := strings.Index(result.output, "timed out after 1s")
+	if finished < 0 || warned < 0 || finished > warned {
+		t.Fatalf("the hook reported the timeout before bd finished (bd finished at %d, warning at %d)\n%s", finished, warned, result.output)
+	}
+	assertHookProcessChildStopped(t, result.output)
 }
 
 func testHookProcessWindowsSystemTimeoutCheckout(t *testing.T) {
@@ -876,6 +1018,10 @@ func runGeneratedHookProcess(t *testing.T, tc hookProcessCase) hookProcessResult
 		bdBody = hookProcessBDStub
 	}
 	writeHookProcessFixture(t, binDir, "bd", bdBody)
+	// The coreutils backend runs bd under a sh -c status shim: forward the
+	// shim's sh, which a real hook finds on PATH as its own interpreter, to the
+	// host's POSIX sh.
+	writeHookProcessFixture(t, binDir, "sh", "#!/bin/sh\nexec "+hookProcessShellQuote(hookProcessPOSIXShell(t))+" \"$@\"\n")
 	for _, fixture := range tc.fixtures {
 		writeHookProcessFixture(t, binDir, fixture.name, fixture.body)
 	}

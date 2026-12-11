@@ -1693,6 +1693,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A git hook no longer reads a failure as a timeout and lets the commit or
+  push through** ([#7087](https://github.com/gastownhall/beads/issues/7087)).
+  The generated hook section took exit 124 under coreutils `timeout`, and 142
+  under the Perl supervisor, as "the deadline fired", warned and exited 0. But
+  `bd hooks run` passes a chained `<hook>.old`'s status through, so a chained
+  gate that exited 124 (a `timeout` inside a user hook, say) or 142 (a process
+  killed by `SIGALRM`) was swallowed. Now only the helper reports its deadline:
+  under coreutils, a `sh -c` shim between `timeout` and `bd` turns a 124 of
+  `bd`'s own into 117, and the Perl supervisor turns a 142 of `bd`'s own into
+  117 when its own alarm did not fire. Either way the hook prints a line that
+  names the original status and fails with 117. The shim waits for `bd` at the
+  deadline, so `timeout` still returns only after `bd` exits. Run
+  `bd hooks install` once to refresh already-installed hook sections. Builds on
+  PR #7088 by ThePlenkov.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
