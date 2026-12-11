@@ -129,6 +129,9 @@ func probeDoltVersionOutput(doltBin string) (string, bool) {
 	// WaitDelay keeps a grandchild holding the stdout pipe from blocking
 	// Output past the timeout after the kill.
 	cmd.WaitDelay = doltVersionProbeWaitDelay
+	env, cleanup := doltversion.VersionCommandEnv()
+	defer cleanup()
+	cmd.Env = env
 	out, err := cmd.Output()
 	res := doltVersionOutput{out: string(out), ok: err == nil}
 

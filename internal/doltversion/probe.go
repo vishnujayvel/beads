@@ -119,6 +119,9 @@ func Probe(ctx context.Context, path string) (Identity, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, path, "version") //nolint:gosec // G204: path is caller-resolved and pre-exec-validated above, not user-request input
+	env, cleanup := VersionCommandEnv()
+	defer cleanup()
+	cmd.Env = env
 	// WaitDelay bounds how long Wait() waits for the child's I/O pipes to
 	// close after the context is done / the process is signaled. Without
 	// it, a child that ignores SIGKILL's effect on its own goroutines (or
@@ -144,7 +147,7 @@ func Probe(ctx context.Context, path string) (Identity, error) {
 			)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return id, fmt.Errorf("%w: %s: timed out running `%s version`: %v", ErrProbeFailed, path, path, runErr)
+			return id, fmt.Errorf("%w: %s: `%s version` timed out: %w", ErrProbeFailed, path, path, ctx.Err())
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			// Distinct from every other branch here: the process wasn't
@@ -166,6 +169,37 @@ func Probe(ctx context.Context, path string) (Identity, error) {
 	}
 	id.Version = ver
 	return id, nil
+}
+
+// doltNoReleaseCheckConfig turns off the two network calls `dolt version`
+// makes before it exits: the GitHub release check and usage metrics.
+const doltNoReleaseCheckConfig = `{"metrics.disabled":"true","versioncheck.disabled":"true"}` + "\n"
+
+// VersionCommandEnv returns the environment for `<dolt> version` and a
+// cleanup that removes what it made: DOLT_ROOT_PATH points at a throwaway
+// root whose global config turns off the release check and metrics, which
+// otherwise delay or block exit where api.github.com is slow or unreachable,
+// and DOLT_DISABLE_EVENT_FLUSH=1 stops a detached `dolt send-metrics`. If the
+// root cannot be made, only DOLT_DISABLE_EVENT_FLUSH=1 is added.
+func VersionCommandEnv() (env []string, cleanup func()) {
+	env = append(os.Environ(), "DOLT_DISABLE_EVENT_FLUSH=1")
+	root, err := os.MkdirTemp("", "bd-dolt-version-")
+	if err != nil {
+		return env, func() {}
+	}
+	cleanup = func() { _ = os.RemoveAll(root) }
+	cfgDir := filepath.Join(root, ".dolt")
+	if err := os.Mkdir(cfgDir, 0o700); err != nil {
+		cleanup()
+		return env, func() {}
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config_global.json"), []byte(doltNoReleaseCheckConfig), 0o600); err != nil {
+		cleanup()
+		return env, func() {}
+	}
+	// exec.Cmd keeps the last value of a duplicated key, so this overrides a
+	// DOLT_ROOT_PATH the caller already has.
+	return append(env, "DOLT_ROOT_PATH="+root), cleanup
 }
 
 // firstLineTrimmed returns the first line of s, trimmed of surrounding

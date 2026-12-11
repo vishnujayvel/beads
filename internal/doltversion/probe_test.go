@@ -143,6 +143,11 @@ func TestProbeTimeout(t *testing.T) {
 	if !errors.Is(err, ErrProbeFailed) {
 		t.Errorf("Probe error = %v, want wrapping ErrProbeFailed", err)
 	}
+	// Callers tell "dolt did not answer in time" apart from "dolt is broken"
+	// by this, and drop the reinstall hint for it (#7178).
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Probe error = %v, want wrapping context.DeadlineExceeded too", err)
+	}
 	if elapsed > 10*time.Second {
 		t.Errorf("Probe took %v, want well under the stub's 30s sleep (proves the kill works)", elapsed)
 	}
@@ -257,5 +262,112 @@ func TestProbeNonZeroExit(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "boom") {
 		t.Errorf("Probe error = %v, want it to include stderr diagnostic", err)
+	}
+}
+
+// releaseCheckStub writes a stub dolt that answers `version` at once only
+// when the probe has turned dolt's release check off: DOLT_ROOT_PATH names a
+// root whose .dolt/config_global.json sets versioncheck.disabled, and
+// DOLT_DISABLE_EVENT_FLUSH=1 is set. Otherwise it sleeps, the way a real
+// `dolt version` waits on api.github.com behind a firewall (#7178). It
+// records the DOLT_ROOT_PATH it saw in rootLog.
+func releaseCheckStub(t *testing.T, dir, rootLog string) string {
+	t.Helper()
+	return writeExecStub(t, dir, "dolt",
+		"#!/bin/sh\n"+
+			"printf '%s' \"$DOLT_ROOT_PATH\" > '"+rootLog+"'\n"+
+			"cfg=\"$DOLT_ROOT_PATH/.dolt/config_global.json\"\n"+
+			"if [ \"$DOLT_DISABLE_EVENT_FLUSH\" = 1 ] && grep -q '\"versioncheck.disabled\":\"true\"' \"$cfg\" 2>/dev/null; then\n"+
+			"  echo 'dolt version 1.52.3'\n  exit 0\nfi\n"+
+			"sleep 30\necho 'dolt version 1.52.3'\n",
+		"@echo off\r\n"+
+			"<nul set /p=%DOLT_ROOT_PATH%> \""+rootLog+"\"\r\n"+
+			"if not \"%DOLT_DISABLE_EVENT_FLUSH%\"==\"1\" goto wait\r\n"+
+			"findstr /c:\"\\\"versioncheck.disabled\\\":\\\"true\\\"\" \"%DOLT_ROOT_PATH%\\.dolt\\config_global.json\" >nul 2>&1 || goto wait\r\n"+
+			"echo dolt version 1.52.3\r\nexit /b 0\r\n"+
+			":wait\r\nping -n 31 127.0.0.1 > nul\r\necho dolt version 1.52.3\r\n")
+}
+
+// TestProbeTurnsOffDoltReleaseCheck: `dolt version` asks the GitHub releases
+// API for the latest release unless its global config sets
+// versioncheck.disabled, which delays or blocks exit where api.github.com is
+// slow or unreachable (#7178). Probe runs it under a throwaway DOLT_ROOT_PATH
+// that turns the check off, whatever DOLT_ROOT_PATH the caller has, and
+// removes that root afterwards.
+func TestProbeTurnsOffDoltReleaseCheck(t *testing.T) {
+	callerRoot := t.TempDir()
+	t.Setenv("DOLT_ROOT_PATH", callerRoot)
+	t.Setenv("DOLT_DISABLE_EVENT_FLUSH", "")
+
+	dir := t.TempDir()
+	rootLog := filepath.Join(dir, "root.log")
+	stub := releaseCheckStub(t, dir, rootLog)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, err := Probe(ctx, stub)
+	if err != nil {
+		t.Fatalf("Probe = %v, want success: the release check must be off for the probe", err)
+	}
+	if id.Version.String() != "1.52.3" {
+		t.Errorf("Version = %v, want 1.52.3", id.Version)
+	}
+
+	seen, err := os.ReadFile(rootLog)
+	if err != nil {
+		t.Fatalf("stub did not record its DOLT_ROOT_PATH: %v", err)
+	}
+	probeRoot := strings.TrimSpace(string(seen))
+	if probeRoot == "" || probeRoot == callerRoot {
+		t.Fatalf("probe ran with DOLT_ROOT_PATH=%q, want a throwaway root, not the caller's %q", probeRoot, callerRoot)
+	}
+	if _, err := os.Stat(probeRoot); !os.IsNotExist(err) {
+		t.Errorf("probe root %s still exists after Probe (stat err %v), want it removed", probeRoot, err)
+	}
+	if entries, _ := os.ReadDir(callerRoot); len(entries) != 0 {
+		t.Errorf("caller's DOLT_ROOT_PATH gained %d entries, want it untouched", len(entries))
+	}
+}
+
+// TestProbeRemovesItsRootOnTimeout: a probe killed at its deadline still
+// removes the throwaway root it made.
+func TestProbeRemovesItsRootOnTimeout(t *testing.T) {
+	tmp := t.TempDir()
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(k, tmp)
+	}
+	stub := writeExecStub(t, t.TempDir(), "dolt",
+		"#!/bin/sh\nexec sleep 30\n",
+		"@ping -n 31 127.0.0.1 > nul\r\n")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := Probe(ctx, stub); err == nil {
+		t.Fatal("Probe against sleeping stub: want error, got nil")
+	}
+	if left, _ := filepath.Glob(filepath.Join(tmp, "bd-dolt-version-*")); len(left) != 0 {
+		t.Errorf("a timed-out Probe left %v behind, want its root removed", left)
+	}
+}
+
+// TestProbeRunsWhenItCannotMakeItsRoot: with no usable temp dir the probe
+// still runs, with only DOLT_DISABLE_EVENT_FLUSH=1 added.
+func TestProbeRunsWhenItCannotMakeItsRoot(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(k, missing)
+	}
+	stub := writeVersionEchoStub(t, t.TempDir(), "dolt", "dolt version 1.52.3")
+	id, err := Probe(context.Background(), stub)
+	if err != nil {
+		t.Fatalf("Probe = %v, want success without a throwaway root", err)
+	}
+	if id.Version.String() != "1.52.3" {
+		t.Errorf("Version = %v, want 1.52.3", id.Version)
+	}
+	env, cleanup := VersionCommandEnv()
+	defer cleanup()
+	if got := env[len(env)-1]; got != "DOLT_DISABLE_EVENT_FLUSH=1" {
+		t.Errorf("last env entry = %q, want DOLT_DISABLE_EVENT_FLUSH=1 and no DOLT_ROOT_PATH override", got)
 	}
 }

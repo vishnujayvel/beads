@@ -97,6 +97,14 @@ func ResolveAndProbeDolt(ctx context.Context, errPrefix string, advisory io.Writ
 				errPrefix, doltBin, doltSrc, err,
 			)
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The binary ran and did not answer in time; reinstalling is not
+			// the remedy.
+			return doltBin, fmt.Errorf(
+				"%s: probing dolt binary %q (source: %s): %w; `dolt version` did not answer in time: check that the binary or wrapper script at that path is not hung",
+				errPrefix, doltBin, doltSrc, err,
+			)
+		}
 		return doltBin, fmt.Errorf(
 			"%s: probing dolt binary %q (source: %s): %w; install from https://docs.dolthub.com/introduction/installation",
 			errPrefix, doltBin, doltSrc, err,

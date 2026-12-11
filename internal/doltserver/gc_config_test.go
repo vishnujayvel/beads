@@ -271,3 +271,31 @@ func TestRequireDoltBinaryVersionBoundsAWedgedProbe(t *testing.T) {
 		t.Fatalf("RequireDoltBinaryVersion(wedged) took %s, want it bounded by the probe timeout", elapsed)
 	}
 }
+
+// TestProbeDoltVersionOutputTurnsOffReleaseCheck: the server-start probe runs
+// `dolt version` with its release check off (#7178). The stub answers at once
+// only under the config doltversion.VersionCommandEnv sets, as real dolt does
+// once that check is off.
+func TestProbeDoltVersionOutputTurnsOffReleaseCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("stub dolt binary is a POSIX shell script")
+	}
+	t.Cleanup(ResetArchiveLevelSupportCacheForTest)
+	orig := doltVersionProbeTimeout
+	doltVersionProbeTimeout = 3 * time.Second
+	t.Cleanup(func() { doltVersionProbeTimeout = orig })
+	t.Setenv("DOLT_ROOT_PATH", t.TempDir())
+
+	bin := filepath.Join(t.TempDir(), "dolt")
+	script := "#!/bin/sh\n" +
+		"cfg=\"$DOLT_ROOT_PATH/.dolt/config_global.json\"\n" +
+		"if [ \"$DOLT_DISABLE_EVENT_FLUSH\" = 1 ] && grep -q '\"versioncheck.disabled\":\"true\"' \"$cfg\" 2>/dev/null; then\n" +
+		"  echo 'dolt version 2.6.0'\n  exit 0\nfi\n" +
+		"exec sleep 60\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture, intentionally executable
+		t.Fatal(err)
+	}
+	if !SupportsArchiveLevelConfig(bin) {
+		t.Fatal("SupportsArchiveLevelConfig = false, want true: the release check must be off for the probe")
+	}
+}

@@ -1741,6 +1741,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The dolt binary probe no longer waits on dolt's GitHub release check**
+  ([#7178](https://github.com/gastownhall/beads/issues/7178)). Unless its
+  global config sets `versioncheck.disabled`, `dolt version` asks the GitHub
+  releases API for the latest release before it exits, and retries on every
+  call when that fails. Where api.github.com is slow or blocked, every
+  uncached probe (the `bd init --proxied-server` preflight, a managed
+  proxied-server open after a fresh `HOME` or a dolt upgrade, each managed
+  server start, and the version check before dolt CLI clones, pulls and
+  pushes) waited for it: about 3 s on dolt 2.6.0, and on older dolt until bd
+  killed the probe at 10 s. So a dolt too old for bd failed `bd init
+  --proxied-server` with a timeout and a reinstall hint instead of the upgrade
+  message, and `bd dolt start` and the CLI transfer paths read its version as
+  unknown and let it through; they now refuse it with the upgrade message.
+  bd now runs `dolt version` under a throwaway `DOLT_ROOT_PATH` whose global
+  config turns the release check and usage metrics off, with
+  `DOLT_DISABLE_EVENT_FLUSH=1`; your own dolt config is not read or written by
+  the probe. A probe that does time out now says `dolt version` did not answer
+  in time rather than telling you to install dolt.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

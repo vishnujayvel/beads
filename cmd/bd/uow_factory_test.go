@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
@@ -316,6 +317,31 @@ func TestResolveAndProbeDoltRefusesBinaryBelowRequiredMin(t *testing.T) {
 	got, err := resolveAndProbeDolt(context.Background(), "test", true)
 	require.NoError(t, err)
 	assert.Equal(t, current, got)
+}
+
+// TestResolveAndProbeDoltTimeoutIsNotAnInstallProblem pins #7178's hint: a
+// dolt that does not answer `dolt version` before the probe deadline is
+// installed, so the error says the probe timed out and does not tell the
+// user to reinstall dolt.
+func TestResolveAndProbeDoltTimeoutIsNotAnInstallProblem(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script dolt stub")
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+
+	slow := filepath.Join(dir, "dolt-slow")
+	require.NoError(t, os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755)) //nolint:gosec // test fixture, intentionally executable
+	t.Setenv(doltversion.DoltBinEnvVar, slow)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := resolveAndProbeDolt(ctx, "test", true)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, doltversion.ErrProbeFailed)
+	assert.NotContains(t, err.Error(), "install from", "a probe that timed out is not an install problem; got: %v", err)
+	assert.Contains(t, err.Error(), "did not answer in time", "got: %v", err)
 }
 
 // An EMPTY managed-local root is the never-joined clone (tracked
