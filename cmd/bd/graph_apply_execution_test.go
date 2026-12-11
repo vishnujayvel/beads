@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -853,5 +855,100 @@ func TestExecuteGraphApplyRejectsBlockingThroughPlannedHierarchyRegardlessOfOrde
 				t.Fatalf("issue rows after rejected plan = %d, want 0", count)
 			}
 		})
+	}
+}
+
+// TestExecuteGraphApplyInheritsParentLabels covers #7263: with inherit_labels
+// set, a node with a parent copies the parent's labels as `bd create --parent`
+// does, from an existing parent_id issue or a parent_key node (whose own
+// inherited labels follow), even when the child is listed before its parent.
+// A node's inherit_labels false wins over the plan's, and a plan without the
+// field inherits nothing.
+func TestExecuteGraphApplyInheritsParentLabels(t *testing.T) {
+	ctx, _ := withGraphApplyTestStore(t)
+
+	parent := &types.Issue{Title: "Existing parent", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}
+	if err := store.CreateIssue(ctx, parent, actor); err != nil {
+		t.Fatalf("CreateIssue(parent): %v", err)
+	}
+	for _, label := range []string{"keep", "pin:a"} {
+		if err := store.AddLabel(ctx, parent.ID, label, actor); err != nil {
+			t.Fatalf("AddLabel(%s): %v", label, err)
+		}
+	}
+	optOut, yes := false, true
+
+	plan := &GraphApplyPlan{
+		InheritLabels: true,
+		Nodes: []GraphApplyNode{
+			{Key: "step", Title: "Step listed before its parent", Type: "task", ParentKey: "root"},
+			{Key: "root", Title: "Graph root", Type: "task", Labels: []string{"pin:a", "own"}, ParentID: parent.ID},
+			{Key: "direct", Title: "Node under the existing parent", Type: "task", ParentID: parent.ID},
+			{Key: "opted-out", Title: "Opted out", Type: "task", ParentKey: "root", InheritLabels: &optOut},
+			{Key: "orphan", Title: "No parent", Type: "task", Labels: []string{"solo"}},
+		},
+	}
+	result, err := executeGraphApply(ctx, plan, GraphApplyOptions{})
+	if err != nil {
+		t.Fatalf("executeGraphApply: %v", err)
+	}
+	for key, want := range map[string][]string{
+		"root":      {"keep", "own", "pin:a"},
+		"step":      {"keep", "own", "pin:a"},
+		"direct":    {"keep", "pin:a"},
+		"opted-out": nil,
+		"orphan":    {"solo"},
+	} {
+		got, err := store.GetLabels(ctx, result.IDs[key])
+		if err != nil {
+			t.Fatalf("GetLabels(%s): %v", key, err)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("labels of %s = %v, want %v", key, got, want)
+		}
+	}
+	deps, err := store.GetDependenciesWithMetadata(ctx, result.IDs["step"])
+	if err != nil {
+		t.Fatalf("GetDependenciesWithMetadata(step): %v", err)
+	}
+	if len(deps) != 1 || deps[0].ID != result.IDs["root"] || deps[0].DependencyType != types.DepParentChild {
+		t.Errorf("step deps = %+v, want one parent-child edge to root", deps)
+	}
+
+	plain := &GraphApplyPlan{Nodes: []GraphApplyNode{
+		{Key: "child", Title: "Default plan child", Type: "task", ParentID: parent.ID},
+	}}
+	result, err = executeGraphApply(ctx, plain, GraphApplyOptions{})
+	if err != nil {
+		t.Fatalf("executeGraphApply(plain): %v", err)
+	}
+	if got, err := store.GetLabels(ctx, result.IDs["child"]); err != nil || len(got) != 0 {
+		t.Errorf("labels of a child in a plan without inherit_labels = %v (err %v), want none", got, err)
+	}
+	wisp := &types.Issue{Title: "Wisp parent", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask, Ephemeral: true}
+	if err := store.CreateIssue(ctx, wisp, actor); err != nil {
+		t.Fatalf("CreateIssue(wisp): %v", err)
+	}
+	if err := store.AddLabel(ctx, wisp.ID, "wisp:yes", actor); err != nil {
+		t.Fatalf("AddLabel(wisp): %v", err)
+	}
+	fromWisp := &GraphApplyPlan{InheritLabels: true, Nodes: []GraphApplyNode{
+		{Key: "child", Title: "Child of a wisp", Type: "task", ParentID: wisp.ID, Ephemeral: &yes},
+	}}
+	result, err = executeGraphApply(ctx, fromWisp, GraphApplyOptions{})
+	if err != nil {
+		t.Fatalf("executeGraphApply(wisp parent): %v", err)
+	}
+	if got, err := store.GetLabels(ctx, result.IDs["child"]); err != nil || strings.Join(got, ",") != "wisp:yes" {
+		t.Errorf("labels of a wisp parent's child = %v (err %v), want [wisp:yes]", got, err)
+	}
+
+	// An inheriting node whose parent_id names nothing is refused as a missing
+	// label source, before its parent-child edge is tried, and writes nothing.
+	missing := &GraphApplyPlan{InheritLabels: true, Nodes: []GraphApplyNode{
+		{Key: "lost", Title: "Lost child", Type: "task", ParentID: "ga-nobody"},
+	}}
+	if _, err := executeGraphApply(ctx, missing, GraphApplyOptions{}); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("executeGraphApply(missing parent_id) = %v, want ErrNotFound", err)
 	}
 }

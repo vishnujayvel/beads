@@ -9,6 +9,7 @@ which `bd create` has no flags for:
 ```json
 {
   "commit_message": "optional Dolt commit message",
+  "inherit_labels": true,
   "nodes": [
     {
       "key": "api",
@@ -65,8 +66,14 @@ Node notes:
 - `event_kind`, `actor`, `target`, and `payload` require `"type": "event"`.
 - `metadata` accepts arbitrary JSON values; `metadata_refs` values name other
   node keys and are replaced with their minted IDs after creation.
-- Unlike `bd create --parent`, graph children do not inherit parent labels
-  and receive flat (non-hierarchical) IDs; plans are explicit artifacts.
+- Graph children receive flat (non-hierarchical) IDs and, by default, no
+  parent labels; plans are explicit artifacts. Set `"inherit_labels": true`
+  on the plan (every node with a parent) or on a node to copy the parent's
+  labels at creation, as `bd create --parent` does; a node's own
+  `inherit_labels` (`true` or `false`) wins over the plan's. The parent is the
+  `parent_key` node (its labels as created, inherited ones included) or the
+  `parent_id` issue. A `bd` without this field ignores it, so the labels
+  are simply not copied.
 
 Edge notes:
 

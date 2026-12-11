@@ -189,6 +189,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bd create --graph` can inherit parent labels.** Set
+  `"inherit_labels": true` on a plan, or on a node, and every node with a
+  `parent_key` or `parent_id` copies its parent's labels at creation, as
+  `bd create --parent` does; a node's own `inherit_labels` wins over the
+  plan's. A `parent_key` parent passes on its labels as created, inherited
+  ones included, and a child may be listed before its parent. Plans without
+  the field are unchanged. (#7263)
+
 - **A batch-apply create item can inherit labels.** `POST
   /v0/beads/issues:batchApply` create items accept `inherit_labels_from`, a
   ref (an existing id, or the key of an earlier create item) whose labels the

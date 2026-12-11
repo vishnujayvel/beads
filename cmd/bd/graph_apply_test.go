@@ -1787,3 +1787,90 @@ func TestBuildGraphApplyBatchRequestCreationStampSurvivesCreatePreparation(t *te
 		t.Errorf("open item's created_at = %v, want zero in the built request", next.Issue.CreatedAt)
 	}
 }
+
+func TestGraphApplyLabelSource(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		name string
+		plan bool
+		node GraphApplyNode
+		want *issueops.Ref
+	}{
+		{"plan off", false, GraphApplyNode{ParentKey: "p"}, nil},
+		{"plan on, parent key", true, GraphApplyNode{ParentKey: "p"}, &issueops.Ref{Key: "p"}},
+		{"plan on, parent alias", true, GraphApplyNode{Parent: "p"}, &issueops.Ref{Key: "p"}},
+		{"plan on, parent id", true, GraphApplyNode{ParentID: "bd-1"}, &issueops.Ref{ID: "bd-1"}},
+		{"plan on, key wins over id", true, GraphApplyNode{ParentKey: "p", ParentID: "bd-1"}, &issueops.Ref{Key: "p"}},
+		{"plan on, no parent", true, GraphApplyNode{}, nil},
+		{"node opts out", true, GraphApplyNode{ParentKey: "p", InheritLabels: &no}, nil},
+		{"node opts in", false, GraphApplyNode{ParentID: "bd-1", InheritLabels: &yes}, &issueops.Ref{ID: "bd-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := graphApplyLabelSource(&GraphApplyPlan{InheritLabels: tc.plan}, tc.node)
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("graphApplyLabelSource = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGraphApplyInheritorsAfterParents(t *testing.T) {
+	no := false
+	keys := func(nodes []GraphApplyNode) string {
+		out := make([]string, len(nodes))
+		for i, node := range nodes {
+			out[i] = node.Key
+		}
+		return strings.Join(out, ",")
+	}
+	for _, tc := range []struct {
+		name    string
+		inherit bool
+		nodes   []GraphApplyNode
+		want    string
+	}{
+		{"already parents first", true, []GraphApplyNode{{Key: "a"}, {Key: "b", ParentKey: "a"}, {Key: "c"}}, "a,b,c"},
+		{"child before parent", true, []GraphApplyNode{{Key: "b", ParentKey: "a"}, {Key: "c"}, {Key: "a"}}, "c,a,b"},
+		{"chain reversed", true, []GraphApplyNode{{Key: "c", Parent: "b"}, {Key: "b", ParentKey: "a"}, {Key: "a"}}, "a,b,c"},
+		{"parent_id only", true, []GraphApplyNode{{Key: "b", ParentID: "bd-1"}, {Key: "a"}}, "b,a"},
+		{"cycle is kept, not dropped", true, []GraphApplyNode{{Key: "a", ParentKey: "b"}, {Key: "b", ParentKey: "a"}, {Key: "c"}}, "c,a,b"},
+		{"plan does not inherit: order kept", false, []GraphApplyNode{{Key: "b", ParentKey: "a"}, {Key: "c"}, {Key: "a"}}, "b,c,a"},
+		{"node opted out: order kept", true, []GraphApplyNode{{Key: "b", ParentKey: "a", InheritLabels: &no}, {Key: "a"}}, "b,a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := &GraphApplyPlan{InheritLabels: tc.inherit, Nodes: tc.nodes}
+			if got := keys(graphApplyInheritorsAfterParents(plan)); got != tc.want {
+				t.Errorf("order = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGraphApplyDryRunMarksInheritingNodes: the dry-run JSON flags exactly the
+// nodes that will copy their parent's labels.
+func TestGraphApplyDryRunMarksInheritingNodes(t *testing.T) {
+	no := false
+	plan := &GraphApplyPlan{InheritLabels: true, Nodes: []GraphApplyNode{
+		{Key: "root", Title: "Root", Type: "task"},
+		{Key: "step", Title: "Step", Type: "task", ParentKey: "root"},
+		{Key: "out", Title: "Out", Type: "task", ParentKey: "root", InheritLabels: &no},
+	}}
+	oldJSON := jsonOutput
+	jsonOutput = true
+	t.Cleanup(func() { jsonOutput = oldJSON })
+	out, err := captureStdoutWithError(t, func() error { return emitGraphApplyDryRun(plan, GraphApplyOptions{}) })
+	if err != nil {
+		t.Fatalf("emitGraphApplyDryRun: %v", err)
+	}
+	var preview GraphApplyDryRun
+	if err := json.Unmarshal([]byte(out), &preview); err != nil {
+		t.Fatalf("decode dry run %q: %v", out, err)
+	}
+	got := map[string]bool{}
+	for _, row := range preview.Nodes {
+		got[row.Key] = row.InheritsLabels
+	}
+	if got["root"] || !got["step"] || got["out"] {
+		t.Errorf("inherits_labels = %v, want only step", got)
+	}
+}

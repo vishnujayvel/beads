@@ -22,6 +22,7 @@ import (
 // GraphApplyPlan describes a symbolic bead graph to create atomically.
 type GraphApplyPlan struct {
 	CommitMessage string           `json:"commit_message,omitempty"`
+	InheritLabels bool             `json:"inherit_labels,omitempty"` // opt-in; a node's inherit_labels overrides
 	Nodes         []GraphApplyNode `json:"nodes"`
 	Edges         []GraphApplyEdge `json:"edges,omitempty"`
 }
@@ -55,6 +56,7 @@ type GraphApplyNode struct {
 	Parent             string                     `json:"parent,omitempty"` // alias for parent_key
 	ParentKey          string                     `json:"parent_key,omitempty"`
 	ParentID           string                     `json:"parent_id,omitempty"`
+	InheritLabels      *bool                      `json:"inherit_labels,omitempty"` // nil follows the plan
 	Deps               []GraphApplyNodeDep        `json:"deps,omitempty"`
 	Ephemeral          *bool                      `json:"ephemeral,omitempty"`     // overrides --ephemeral for this node
 	NoHistory          *bool                      `json:"no_history,omitempty"`    // overrides --no-history for this node
@@ -141,6 +143,9 @@ type GraphApplyDryRunRow struct {
 	Priority  int    `json:"priority"`
 	ParentKey string `json:"parent_key,omitempty"`
 	ParentID  string `json:"parent_id,omitempty"`
+	// InheritsLabels says the node will copy its parent's labels at creation;
+	// the labels themselves are read inside the create.
+	InheritsLabels bool `json:"inherits_labels,omitempty"`
 }
 
 const graphApplyDryRunTransactionValidationNote = "dry-run validates the graph structure only; live create may still reject parent-child blocking paths after resolving stored dependencies, or an edge that gates a dotted-id child on its own ancestor"
@@ -412,14 +417,15 @@ func emitGraphApplyDryRun(plan *GraphApplyPlan, opts GraphApplyOptions) error {
 			parentDeps++
 		}
 		rows = append(rows, GraphApplyDryRunRow{
-			Key:       node.Key,
-			ID:        node.ID,
-			Title:     node.Title,
-			Type:      string(issue.IssueType),
-			Status:    status,
-			Priority:  graphApplyPreviewPriority(node, issue),
-			ParentKey: effectiveParentKey,
-			ParentID:  node.ParentID,
+			Key:            node.Key,
+			ID:             node.ID,
+			Title:          node.Title,
+			Type:           string(issue.IssueType),
+			Status:         status,
+			Priority:       graphApplyPreviewPriority(node, issue),
+			ParentKey:      effectiveParentKey,
+			ParentID:       node.ParentID,
+			InheritsLabels: graphApplyLabelSource(plan, node) != nil,
 		})
 	}
 
@@ -453,6 +459,9 @@ func emitGraphApplyDryRun(plan *GraphApplyPlan, opts GraphApplyOptions) error {
 			extras += fmt.Sprintf(" parent_key=%s", row.ParentKey)
 		case row.ParentID != "":
 			extras += fmt.Sprintf(" parent_id=%s", row.ParentID)
+		}
+		if row.InheritsLabels {
+			extras += " inherit_labels=true"
 		}
 		fmt.Printf("  %s [%s] P%d %q%s\n", row.Key, row.Type, row.Priority, row.Title, extras) //nolint:forbidigo // Graph create is outside the renderer contract.
 	}
@@ -956,7 +965,8 @@ func (e *GraphApplyTooLargeError) Error() string {
 // issueops.ApplyBatchRequest both the embedded and proxied `bd create --graph`
 // legs now apply, so the two transports cannot drift in how a plan is read.
 //
-// Item order is: every node's create item first (plan order), then
+// Item order is: every node's create item first (plan order, except that a
+// node inheriting labels from a plan-local parent follows that parent), then
 // parent-child dep_add items, then explicit top-level edges (plan order),
 // then per-node inline deps (plan order), then trailing update items for
 // assign_after_create. Every create lands before any dep_add or update item
@@ -1007,8 +1017,9 @@ func buildGraphApplyBatchRequest(plan *GraphApplyPlan, opts GraphApplyOptions, a
 
 	// Pass 1: create every node. ALL creates land before any dep_add/update
 	// item below, so backward-only Ref resolution never depends on the plan's
-	// own node order.
-	for _, node := range plan.Nodes {
+	// own node order. A node inheriting from a plan-local parent is created
+	// after it, because the parent's labels must exist first.
+	for _, node := range graphApplyInheritorsAfterParents(plan) {
 		issue, err := graphApplyNodeIssue(node, opts, actor, owner)
 		if err != nil {
 			return issueops.ApplyBatchRequest{}, err
@@ -1033,10 +1044,11 @@ func buildGraphApplyBatchRequest(plan *GraphApplyPlan, opts GraphApplyOptions, a
 		items = append(items, issueops.ApplyItem{
 			Kind: issueops.ItemCreate,
 			Create: &issueops.CreateItem{
-				Key:             node.Key,
-				Issue:           issue,
-				MetadataRefs:    metadataRefs,
-				DefaultPriority: node.Priority == nil,
+				Key:               node.Key,
+				Issue:             issue,
+				MetadataRefs:      metadataRefs,
+				InheritLabelsFrom: graphApplyLabelSource(plan, node),
+				DefaultPriority:   node.Priority == nil,
 			},
 		})
 	}
@@ -1158,6 +1170,60 @@ func buildGraphApplyBatchRequest(plan *GraphApplyPlan, opts GraphApplyOptions, a
 		Provenance:    commitMsg,
 		ForceIDPrefix: opts.Force,
 	}, nil
+}
+
+// graphApplyLabelSource names the row a node copies labels from, as
+// `bd create --parent` does: its parent, with the same plan-key-over-parent_id
+// precedence the parent-child edge uses. Inheritance is opt-in: the node's
+// inherit_labels, else the plan's. nil when the node does not inherit or has
+// no parent.
+func graphApplyLabelSource(plan *GraphApplyPlan, node GraphApplyNode) *issueops.Ref {
+	inherit := plan.InheritLabels
+	if node.InheritLabels != nil {
+		inherit = *node.InheritLabels
+	}
+	if !inherit {
+		return nil
+	}
+	if parentKey := node.effectiveParentKey(); parentKey != "" {
+		return &issueops.Ref{Key: parentKey}
+	}
+	if node.ParentID != "" {
+		return &issueops.Ref{ID: node.ParentID}
+	}
+	return nil
+}
+
+// graphApplyInheritorsAfterParents returns the nodes in plan order, except
+// that a node inheriting labels from a plan-local parent listed after it is
+// held back until that parent has been placed. A plan where no node inherits
+// from a later node keeps its own order. validateGraphApplyLocalCycles has
+// already refused a parent cycle; a node left over anyway is appended in plan
+// order rather than dropped.
+func graphApplyInheritorsAfterParents(plan *GraphApplyPlan) []GraphApplyNode {
+	inPlan := make(map[string]bool, len(plan.Nodes))
+	for _, node := range plan.Nodes {
+		inPlan[node.Key] = true
+	}
+	placed := make(map[string]bool, len(plan.Nodes))
+	ordered := make([]GraphApplyNode, 0, len(plan.Nodes))
+	pending := plan.Nodes
+	for len(pending) > 0 {
+		var held []GraphApplyNode
+		for _, node := range pending {
+			if source := graphApplyLabelSource(plan, node); source != nil && inPlan[source.Key] && !placed[source.Key] {
+				held = append(held, node)
+				continue
+			}
+			placed[node.Key] = true
+			ordered = append(ordered, node)
+		}
+		if len(held) == len(pending) {
+			return append(ordered, held...)
+		}
+		pending = held
+	}
+	return ordered
 }
 
 // graphApplyEdgeBatchMetadata builds a dep_add item's Metadata for a waits-for
