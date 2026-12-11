@@ -920,6 +920,53 @@ func TestEmbeddedChangeDirOverridesInheritedBeadsDir(t *testing.T) {
 	}
 }
 
+// TestEmbeddedChangeDirFromRedirectedWorktreeOpensTarget covers GH#8497: bd -C
+// <target>, run from a git worktree whose .beads redirects to the main
+// checkout's store, opens the target's own database, not one named after the
+// caller's redirect source.
+func TestEmbeddedChangeDirFromRedirectedWorktreeOpensTarget(t *testing.T) {
+	bd := buildEmbeddedBD(t)
+	callerDir, callerBeadsDir, _ := bdInit(t, bd, "--prefix", "caller")
+	targetDir, _, _ := bdInit(t, bd, "--prefix", "target")
+	want := bdCreate(t, bd, targetDir, "Target issue")
+
+	runGitForWorktreeTest(t, callerDir, "-c", "user.email=test@example.com", "-c", "user.name=test",
+		"commit", "-q", "--allow-empty", "-m", "init")
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	runGitForWorktreeTest(t, callerDir, "worktree", "add", "-q", "--detach", worktree)
+	worktreeBeadsDir := filepath.Join(worktree, ".beads")
+	if err := os.MkdirAll(worktreeBeadsDir, 0o755); err != nil {
+		t.Fatalf("mkdir worktree .beads: %v", err)
+	}
+	// A tracked metadata.json beside the redirect, as a checkout of the
+	// caller's repo would have, names the caller's database.
+	metadata, err := os.ReadFile(filepath.Join(callerBeadsDir, "metadata.json"))
+	if err != nil {
+		t.Fatalf("read caller metadata: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(worktreeBeadsDir, "metadata.json"), metadata, 0o644); err != nil {
+		t.Fatalf("write worktree metadata: %v", err)
+	}
+	writeRedirectForTest(t, worktreeBeadsDir, callerBeadsDir)
+
+	for _, args := range [][]string{
+		{"--readonly", "-C", targetDir, "show", want.ID, "--json"},
+		{"-C", targetDir, "show", want.ID, "--json"},
+	} {
+		cmd := exec.Command(bd, args...)
+		cmd.Dir = worktree
+		cmd.Env = bdEnv(worktree)
+		stdout, stderr, err := runCommandBuffers(t, cmd)
+		if err != nil {
+			t.Fatalf("bd %s from the redirected worktree failed: %v\nstdout:\n%s\nstderr:\n%s",
+				strings.Join(args, " "), err, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), want.ID) {
+			t.Fatalf("bd %s output does not name %s:\n%s", strings.Join(args, " "), want.ID, stdout.String())
+		}
+	}
+}
+
 // TestEmbeddedCreateCommitPending verifies that CommitPending works on EmbeddedDoltStore:
 // no-op when clean, commits when there are pending changes.
 func TestEmbeddedCreateCommitPending(t *testing.T) {

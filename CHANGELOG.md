@@ -1693,6 +1693,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd -C <repo>` run from a redirected workspace opens `<repo>`'s own
+  database.** When the current repository's `.beads` held a `redirect` (a git
+  worktree pointing back at its main checkout, say), bd carried that
+  workspace's `dolt_database` over to the `-C` target, so the target opened
+  under the caller's database name: `database not found` in embedded mode,
+  `PROJECT IDENTITY MISMATCH` against a shared Dolt server. A redirect now
+  lends its source's `dolt_database` only to the store it points at, and under
+  `-C` the redirect is read from the `-C` directory, as if bd ran there. The
+  same holds for a `BEADS_DIR` that names another project. (#8497)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

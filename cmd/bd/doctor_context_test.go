@@ -471,3 +471,136 @@ func TestSelectedDoltBeadsDirUsesReboundBEADSDir(t *testing.T) {
 		t.Fatalf("selectedDoltBeadsDir() = %q, want %q", got, targetBeadsDir)
 	}
 }
+
+// redirectSelectionFixture is a caller repo whose .beads redirects to a shared
+// store, an unrelated project, and a second repo whose .beads redirects to a
+// store of its own. Each .beads carries its own dolt_database so a leak of one
+// project's redirect-source database into another is visible.
+type redirectSelectionFixture struct {
+	callerRepo, callerBeadsDir, sharedBeadsDir string
+	otherRepo, otherBeadsDir                   string
+	stubRepo, stubBeadsDir, stubTargetBeadsDir string
+}
+
+func newRedirectSelectionFixture(t *testing.T) redirectSelectionFixture {
+	t.Helper()
+	var f redirectSelectionFixture
+
+	f.sharedBeadsDir = filepath.Join(t.TempDir(), "shared", ".beads")
+	writeTestConfigYAML(t, f.sharedBeadsDir, "")
+	writeMetadataConfig(t, f.sharedBeadsDir, configfile.DoltModeServer, "shared_db")
+	f.callerRepo = filepath.Join(t.TempDir(), "caller")
+	initGitRepoForContextTest(t, f.callerRepo)
+	f.callerBeadsDir = filepath.Join(f.callerRepo, ".beads")
+	writeTestConfigYAML(t, f.callerBeadsDir, "")
+	writeMetadataConfig(t, f.callerBeadsDir, configfile.DoltModeServer, "caller_db")
+	writeRedirectForTest(t, f.callerBeadsDir, f.sharedBeadsDir)
+
+	f.otherRepo = filepath.Join(t.TempDir(), "other")
+	initGitRepoForContextTest(t, f.otherRepo)
+	f.otherBeadsDir = filepath.Join(f.otherRepo, ".beads")
+	writeTestConfigYAML(t, f.otherBeadsDir, "")
+	writeMetadataConfig(t, f.otherBeadsDir, configfile.DoltModeServer, "other_db")
+
+	f.stubTargetBeadsDir = filepath.Join(t.TempDir(), "stub-target", ".beads")
+	writeTestConfigYAML(t, f.stubTargetBeadsDir, "")
+	writeMetadataConfig(t, f.stubTargetBeadsDir, configfile.DoltModeServer, "stub_target_db")
+	f.stubRepo = filepath.Join(t.TempDir(), "stub")
+	initGitRepoForContextTest(t, f.stubRepo)
+	f.stubBeadsDir = filepath.Join(f.stubRepo, ".beads")
+	writeTestConfigYAML(t, f.stubBeadsDir, "")
+	writeMetadataConfig(t, f.stubBeadsDir, configfile.DoltModeServer, "stub_db")
+	writeRedirectForTest(t, f.stubBeadsDir, f.stubTargetBeadsDir)
+	return f
+}
+
+// TestRedirectSourceDirForSelection pins which redirect may lend its source's
+// dolt_database to the selected store: the cwd's (or, under bd -C, the -C
+// directory's), and only when its target is the store BEADS_DIR names
+// (GH#8497).
+func TestRedirectSourceDirForSelection(t *testing.T) {
+	f := newRedirectSelectionFixture(t)
+
+	tests := []struct {
+		name      string
+		cwd       string
+		changeDir string
+		beadsDir  string
+		want      string
+	}{
+		{name: "cwd redirect, no BEADS_DIR", cwd: f.callerRepo, want: f.callerBeadsDir},
+		{name: "BEADS_DIR is the redirect target (bd-wayc3)", cwd: f.callerRepo, beadsDir: f.sharedBeadsDir, want: f.callerBeadsDir},
+		{name: "BEADS_DIR is the redirect source", cwd: f.callerRepo, beadsDir: f.callerBeadsDir, want: f.callerBeadsDir},
+		{name: "BEADS_DIR names another project", cwd: f.callerRepo, beadsDir: f.otherBeadsDir, want: ""},
+		{name: "-C another project from a redirected repo", cwd: f.callerRepo, changeDir: f.otherRepo, beadsDir: f.otherBeadsDir, want: ""},
+		{name: "-C a redirected repo from a plain one", cwd: f.otherRepo, changeDir: f.stubRepo, beadsDir: f.stubTargetBeadsDir, want: f.stubBeadsDir},
+		{name: "-C a redirected repo from another redirected repo", cwd: f.callerRepo, changeDir: f.stubRepo, beadsDir: f.stubTargetBeadsDir, want: f.stubBeadsDir},
+		{name: "-C the shared store's own dir from the redirected repo", cwd: f.callerRepo, changeDir: filepath.Dir(f.sharedBeadsDir), beadsDir: f.sharedBeadsDir, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetRepoContextCachesForTest(t)
+			t.Chdir(tt.cwd)
+			t.Setenv("BEADS_DIR", tt.beadsDir)
+			setChangeDirForTest(t, tt.changeDir)
+
+			got := redirectSourceDirForSelection()
+			if utils.CanonicalizePath(got) != utils.CanonicalizePath(tt.want) || (got == "") != (tt.want == "") {
+				t.Fatalf("redirectSourceDirForSelection() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDoctorPersistentPreRunChangeDirIgnoresCallerRedirect covers GH#8497 on
+// the no-store path: bd -C <other project>, run from a repo whose .beads
+// redirects elsewhere, must not inherit the caller's redirect-source database.
+func TestDoctorPersistentPreRunChangeDirIgnoresCallerRedirect(t *testing.T) {
+	f := newRedirectSelectionFixture(t)
+	resetRepoContextCachesForTest(t)
+
+	t.Chdir(f.callerRepo)
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
+	t.Setenv("BEADS_DOLT_SERVER_DATABASE", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	config.ResetForTesting()
+	t.Cleanup(config.ResetForTesting)
+	savePersistentPreRunState(t)
+	setChangeDirForTest(t, f.otherRepo)
+
+	if err := rootCmd.PersistentPreRunE(doctorCmd, nil); err != nil {
+		t.Fatalf("PersistentPreRunE: %v", err)
+	}
+
+	if got := os.Getenv("BEADS_DOLT_SERVER_DATABASE"); got != "" {
+		t.Fatalf("BEADS_DOLT_SERVER_DATABASE = %q, want \"\" (the caller's redirect-source database leaked into bd -C)", got)
+	}
+	if got := os.Getenv("BEADS_DIR"); utils.CanonicalizePath(got) != utils.CanonicalizePath(f.otherBeadsDir) {
+		t.Fatalf("BEADS_DIR = %q, want %q", got, f.otherBeadsDir)
+	}
+}
+
+// TestDoctorPersistentPreRunChangeDirKeepsTargetRedirectSource: bd -C <dir>
+// behaves as if run in dir, so a redirect in dir's .beads still lends its
+// source's dolt_database, wherever bd is run from.
+func TestDoctorPersistentPreRunChangeDirKeepsTargetRedirectSource(t *testing.T) {
+	f := newRedirectSelectionFixture(t)
+	resetRepoContextCachesForTest(t)
+
+	t.Chdir(f.otherRepo)
+	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
+	t.Setenv("BEADS_DOLT_SERVER_DATABASE", "")
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	config.ResetForTesting()
+	t.Cleanup(config.ResetForTesting)
+	savePersistentPreRunState(t)
+	setChangeDirForTest(t, f.stubRepo)
+
+	if err := rootCmd.PersistentPreRunE(doctorCmd, nil); err != nil {
+		t.Fatalf("PersistentPreRunE: %v", err)
+	}
+
+	if got := os.Getenv("BEADS_DOLT_SERVER_DATABASE"); got != "stub_db" {
+		t.Fatalf("BEADS_DOLT_SERVER_DATABASE = %q, want %q (the -C directory's redirect source)", got, "stub_db")
+	}
+}
