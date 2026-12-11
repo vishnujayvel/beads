@@ -838,33 +838,58 @@ func loadServerModeFromConfig() error {
 
 // redirectSourceDirForSelection returns the .beads directory whose redirect
 // leads to the store this command selected, for preserveRedirectSourceDatabase,
-// or "" when there is none. Under bd -C the redirect is looked up from the -C
-// directory, as if bd ran there. The redirect counts only when its target is
-// the store BEADS_DIR names (after BEADS_DIR's own redirect, if any): a
-// redirect in the caller's repo must not hand its source's dolt_database to a
-// different project's store (GH#8497).
+// or "" when there is none. Under bd -C the candidates are read from the -C
+// directory, as if bd ran there; otherwise from BEADS_DIR itself (a redirect
+// stub) and the cwd. A redirect counts only when its target is the store
+// BEADS_DIR names, so a redirect in the caller's repo cannot hand its source's
+// dolt_database to a different project's store (GH#8497).
 func redirectSourceDirForSelection() string {
-	var info beads.RedirectInfo
+	selected := strings.TrimSpace(os.Getenv("BEADS_DIR"))
+	want := ""
+	if selected != "" {
+		want = utils.CanonicalizePath(followRedirectStub(selected))
+	}
+	for _, source := range redirectSourceCandidates(selected) {
+		target := followRedirectStub(source)
+		if source == "" || utils.PathsEqual(target, source) {
+			continue
+		}
+		if want == "" || utils.PathsEqual(utils.CanonicalizePath(target), want) {
+			return source
+		}
+	}
+	return ""
+}
+
+func redirectSourceCandidates(selected string) []string {
 	if dir := strings.TrimSpace(changeDir); dir != "" {
 		absDir, err := filepath.Abs(dir)
 		if err != nil {
-			return ""
+			return nil
 		}
-		info = beads.GetRedirectInfoFrom(absDir)
-	} else {
-		info = beads.GetRedirectInfo()
+		return []string{
+			beads.GetRedirectInfoFrom(absDir).LocalDir,
+			beads.GetWorktreeFallbackBeadsDirFrom(absDir),
+		}
 	}
-	if !info.IsRedirected {
+	return []string{
+		selected,
+		beads.GetRedirectInfo().LocalDir,
+		beads.GetDiscoveredRedirectInfo().LocalDir,
+	}
+}
+
+// followRedirectStub is beads.FollowRedirect for a directory that holds a
+// redirect file, and the directory itself otherwise, so probing a candidate
+// prints no redirect warnings for directories that are not stubs.
+func followRedirectStub(beadsDir string) string {
+	if beadsDir == "" {
 		return ""
 	}
-	selected := os.Getenv("BEADS_DIR")
-	if selected == "" {
-		return info.LocalDir
+	if _, err := os.Stat(filepath.Join(beadsDir, beads.RedirectFileName)); err != nil {
+		return beadsDir
 	}
-	if utils.CanonicalizePath(beads.FollowRedirect(selected)) != utils.CanonicalizePath(info.TargetDir) {
-		return ""
-	}
-	return info.LocalDir
+	return beads.FollowRedirect(beadsDir)
 }
 
 func preserveRedirectSourceDatabase(beadsDir string) {
@@ -1708,12 +1733,11 @@ var rootCmd = &cobra.Command{
 		// diagnoses against an unrelated rig's schema.
 		if skipsStoreInit {
 			// be-fyt round 1: only preserve when the caller did NOT name an
-			// explicit target. beads.GetRedirectInfo() always resolves from the
-			// ambient CWD repo's local .beads regardless of --db/BEADS_DIR
-			// (bd-wayc3), so calling it unconditionally let an explicit --db/
-			// BEADS_DB/BD_DB target's own database be silently shadowed by the
-			// ambient repo's unrelated redirect-source database — reopening
-			// be-xil's failure mode via a narrower trigger.
+			// explicit target. redirectSourceDirForSelection checks a redirect
+			// against BEADS_DIR only, not against --db/BEADS_DB/BD_DB, so
+			// without this guard an explicit --db/BEADS_DB/BD_DB target's own
+			// database could be shadowed by the ambient repo's unrelated
+			// redirect-source database, reopening be-xil's failure mode.
 			//
 			// Round 2 (review of PR #5774): the guard was spelled `dbPath == ""`,
 			// but dbPath is populated from BEADS_DB/BD_DB only when those are

@@ -515,11 +515,18 @@ func newRedirectSelectionFixture(t *testing.T) redirectSelectionFixture {
 }
 
 // TestRedirectSourceDirForSelection pins which redirect may lend its source's
-// dolt_database to the selected store: the cwd's (or, under bd -C, the -C
-// directory's), and only when its target is the store BEADS_DIR names
-// (GH#8497).
+// dolt_database to the selected store: BEADS_DIR's own (a stub), the cwd's,
+// or under bd -C the -C directory's, and only when its target is the store
+// BEADS_DIR names (GH#8497). For -C rows BEADS_DIR comes from
+// resolveChangeDirBeadsDir, as applyChangeDirSelection sets it.
 func TestRedirectSourceDirForSelection(t *testing.T) {
 	f := newRedirectSelectionFixture(t)
+	nestedCwd, _, nestedBeadsDir, nestedStorageBeadsDir := newNestedRedirectedWorkspaceForTest(t)
+	worktree, _, worktreeSourceBeadsDir, _ := newWorktreeInheritingRedirectForTest(t)
+	relStub, err := filepath.Rel(f.otherRepo, f.stubRepo)
+	if err != nil {
+		t.Fatalf("relative -C path: %v", err)
+	}
 
 	tests := []struct {
 		name      string
@@ -530,22 +537,36 @@ func TestRedirectSourceDirForSelection(t *testing.T) {
 	}{
 		{name: "cwd redirect, no BEADS_DIR", cwd: f.callerRepo, want: f.callerBeadsDir},
 		{name: "BEADS_DIR is the redirect target (bd-wayc3)", cwd: f.callerRepo, beadsDir: f.sharedBeadsDir, want: f.callerBeadsDir},
-		{name: "BEADS_DIR is the redirect source", cwd: f.callerRepo, beadsDir: f.callerBeadsDir, want: f.callerBeadsDir},
+		{name: "BEADS_DIR is the redirect source (be-xil)", cwd: f.callerRepo, beadsDir: f.callerBeadsDir, want: f.callerBeadsDir},
 		{name: "BEADS_DIR names another project", cwd: f.callerRepo, beadsDir: f.otherBeadsDir, want: ""},
-		{name: "-C another project from a redirected repo", cwd: f.callerRepo, changeDir: f.otherRepo, beadsDir: f.otherBeadsDir, want: ""},
-		{name: "-C a redirected repo from a plain one", cwd: f.otherRepo, changeDir: f.stubRepo, beadsDir: f.stubTargetBeadsDir, want: f.stubBeadsDir},
-		{name: "-C a redirected repo from another redirected repo", cwd: f.callerRepo, changeDir: f.stubRepo, beadsDir: f.stubTargetBeadsDir, want: f.stubBeadsDir},
-		{name: "-C the shared store's own dir from the redirected repo", cwd: f.callerRepo, changeDir: filepath.Dir(f.sharedBeadsDir), beadsDir: f.sharedBeadsDir, want: ""},
+		{name: "BEADS_DIR is another project's redirect stub", cwd: f.callerRepo, beadsDir: f.stubBeadsDir, want: f.stubBeadsDir},
+		{name: "BEADS_DIR is a nested redirect's target", cwd: nestedCwd, beadsDir: nestedStorageBeadsDir, want: nestedBeadsDir},
+		{name: "-C another project from a redirected repo", cwd: f.callerRepo, changeDir: f.otherRepo, want: ""},
+		{name: "-C a redirected repo from a plain one", cwd: f.otherRepo, changeDir: f.stubRepo, want: f.stubBeadsDir},
+		{name: "-C a redirected repo, relative path", cwd: f.otherRepo, changeDir: relStub, want: f.stubBeadsDir},
+		{name: "-C a redirected repo from another redirected repo", cwd: f.callerRepo, changeDir: f.stubRepo, want: f.stubBeadsDir},
+		{name: "-C the shared store's own dir from the redirected repo", cwd: f.callerRepo, changeDir: filepath.Dir(f.sharedBeadsDir), want: ""},
+		{name: "-C a worktree that inherits its main checkout's redirect", cwd: f.otherRepo, changeDir: worktree, want: worktreeSourceBeadsDir},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			resetRepoContextCachesForTest(t)
 			t.Chdir(tt.cwd)
-			t.Setenv("BEADS_DIR", tt.beadsDir)
+			beadsDir := tt.beadsDir
+			if tt.changeDir != "" {
+				resolved, err := resolveChangeDirBeadsDir(tt.changeDir)
+				if err != nil {
+					t.Fatalf("resolveChangeDirBeadsDir(%q): %v", tt.changeDir, err)
+				}
+				beadsDir = resolved
+			}
+			t.Setenv("BEADS_DIR", beadsDir)
 			setChangeDirForTest(t, tt.changeDir)
 
 			got := redirectSourceDirForSelection()
-			if utils.CanonicalizePath(got) != utils.CanonicalizePath(tt.want) || (got == "") != (tt.want == "") {
+			// CanonicalizePath("") is the cwd, so "" is compared on its own.
+			if (got == "") != (tt.want == "") ||
+				!utils.PathsEqual(utils.CanonicalizePath(got), utils.CanonicalizePath(tt.want)) {
 				t.Fatalf("redirectSourceDirForSelection() = %q, want %q", got, tt.want)
 			}
 		})
@@ -563,6 +584,8 @@ func TestDoctorPersistentPreRunChangeDirIgnoresCallerRedirect(t *testing.T) {
 	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
 	t.Setenv("BEADS_DOLT_SERVER_DATABASE", "")
 	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	t.Setenv("BEADS_DB", "")
+	t.Setenv("BD_DB", "")
 	config.ResetForTesting()
 	t.Cleanup(config.ResetForTesting)
 	savePersistentPreRunState(t)
@@ -591,6 +614,8 @@ func TestDoctorPersistentPreRunChangeDirKeepsTargetRedirectSource(t *testing.T) 
 	t.Setenv("BEADS_DOLT_SHARED_SERVER", "")
 	t.Setenv("BEADS_DOLT_SERVER_DATABASE", "")
 	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	t.Setenv("BEADS_DB", "")
+	t.Setenv("BD_DB", "")
 	config.ResetForTesting()
 	t.Cleanup(config.ResetForTesting)
 	savePersistentPreRunState(t)
