@@ -49,6 +49,7 @@ import (
 	"github.com/steveyegge/beads/internal/gittraceenv"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/kvkeys"
@@ -2967,6 +2968,13 @@ func projectIdentityMismatchError(localID, dbID, database string, openedByInit b
 		localID, dbID)
 }
 
+// verifyGlobalProjectIdentity checks that beads_global carries the sentinel
+// global_project_id that metadata.json records. It skips when metadata.json
+// records none, when the database records no _project_id, and when the
+// database has no metadata table: a beads_global that EnsureGlobalDatabase
+// just created, which schema initialization sets up on a writable open. A read
+// that fails for any other reason refuses, since it shows nothing about whose
+// database this is.
 func (s *DoltStore) verifyGlobalProjectIdentity(ctx context.Context, beadsDir string) error {
 	if beadsDir == "" {
 		return nil
@@ -2982,8 +2990,19 @@ func (s *DoltStore) verifyGlobalProjectIdentity(ctx context.Context, beadsDir st
 		return nil
 	}
 
+	// GetMetadata already retries transient failures.
 	dbID, err := s.GetMetadata(ctx, "_project_id")
-	if err != nil || dbID == "" {
+	if err != nil {
+		if dberrors.IsMissingTable(err, "metadata") {
+			return nil
+		}
+		if ctx.Err() != nil {
+			// A canceled or timed-out open is not an identity problem.
+			return err
+		}
+		return globalProjectIdentityUnreadableError(expectedID, s.database, err)
+	}
+	if dbID == "" {
 		return nil
 	}
 
@@ -3004,6 +3023,26 @@ func globalProjectIdentityMismatchError(expectedID, dbID string) error {
 			"  Expected global project ID (metadata.json): %s\n"+
 			"  Database project ID:                        %s",
 		expectedID, dbID)
+}
+
+// globalProjectIdentityUnreadableError builds verifyGlobalProjectIdentity's
+// refusal when beads_global's _project_id cannot be read. The read error is
+// spelled by remedy.PrintedError, so server-supplied text cannot add lines,
+// and stays on the error chain. It names no destructive step: the database
+// may be the right one behind a restarting server or a narrow grant.
+func globalProjectIdentityUnreadableError(expectedID, database string, readErr error) error {
+	return fmt.Errorf(
+		"cannot verify global project identity — refusing to connect\n\n"+
+			"  Database: %q\n"+
+			"  Expected global project ID (metadata.json): %s\n"+
+			"  Read error: %w\n\n"+
+			"bd could not read the database's _project_id, so it cannot confirm that\n"+
+			"this is the shared global database. The server may be restarting, or the\n"+
+			"configured user may lack read access to its metadata table.\n\n"+
+			"To diagnose: bd dolt status\n"+
+			"Check that bd points at the intended server and database, and that its\n"+
+			"credentials can read that database, then retry.",
+		database, expectedID, remedy.PrintedError(readErr))
 }
 
 // isExternalServerHost reports whether host names a server bd does not

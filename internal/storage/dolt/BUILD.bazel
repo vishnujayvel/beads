@@ -255,6 +255,7 @@ go_test(
         "generated_dependency_target_repro_test.go",
         "git_remote_shared_server_test.go",
         "git_remote_test.go",
+        "global_identity_test.go",
         "gm2g3g5r_leak_repro_test.go",
         "graph_counter_contract_test.go",
         "heartbeater_contract_test.go",

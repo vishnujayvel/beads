@@ -2999,6 +2999,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   labeled line. It used to print the database's ID as the `metadata.json`
   one, `%!s(MISSING)` for the database, and the `metadata.json` ID unlabeled
   at the end.
+- A `beads_global` open whose `_project_id` cannot be read now refuses with
+  `cannot verify global project identity` instead of skipping the global
+  identity check (#8044). A read error was treated like an empty ID, so a
+  failed read let bd connect to a `beads_global` it could not confirm was the
+  shared global database. bd still retries transient connection errors first, and a
+  `beads_global` with no ID recorded, or with no bd tables yet (the one
+  `bd init --shared-server` creates before seeding it), still connects. The
+  refusal names the database, the expected ID and the read error, and points
+  at `bd dolt status`.
 - `bd github sync --push-only` and `bd github push` now create a locally
   closed bead as a CLOSED GitHub issue (Fixes #5486). GitHub's create-issue
   endpoint cannot set state, so a closed bead pushed for the first time landed
