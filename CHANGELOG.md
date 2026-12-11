@@ -1693,6 +1693,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd -C <dir> init` initializes `<dir>`, as `bd init` run there does
+  (GH#7985).** `-C` exported the workspace that discovery found from `<dir>`,
+  so in a repository nested below an initialized one, init refused with
+  `Found existing Dolt database: <ancestor>/.beads/...` and
+  `--init-if-missing` exited 0 without creating `<dir>/.beads`; a `<dir>`
+  with no workspace above it was refused with `no beads project found`; an
+  explicit `BEADS_DIR` was overridden; and git setup and agent files landed
+  in the directory bd was started from. Under `-C`, init now changes to
+  `<dir>` first, like `git -C`, and reads `<dir>`'s configuration, not the
+  caller's; relative paths it is given (`BEADS_DIR`, `--db`,
+  `--agents-template`) now resolve against `<dir>`. Other commands are
+  unchanged.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

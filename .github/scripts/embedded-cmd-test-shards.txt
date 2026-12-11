@@ -41,6 +41,7 @@
 100 8 TestEmbeddedMaxRowsListLimitInteraction
 
 100 9 TestEmbeddedChildrenConcurrent
+100 9 TestEmbeddedInitChangeDirIgnoresCallerConfig
 
 100 10 TestEmbeddedCreateScalarAndRelationships
 100 10 TestEmbeddedDoctorExportCheckLeavesTheWorkspaceUntouched
@@ -81,6 +82,7 @@
 100 17 TestEmbeddedMigratePersonal_planningDatabaseIgnoresLauncherOverride
 100 17 TestEmbeddedReopen
 
+100 18 TestEmbeddedInitChangeDirHonorsBeadsDir
 100 18 TestEmbeddedLabelPropagateRename
 100 18 TestEmbeddedPrune_protectsBeadCitedByCustomStatusBead
 
@@ -119,11 +121,13 @@
 100 24 TestEmbeddedWispGCProtectsActiveWisps
 
 100 25 TestEmbeddedDoltRemoteAdd_LocalOnly_FiresBeforeGuard
+100 25 TestEmbeddedInitChangeDirInitIfMissing
 100 25 TestEmbeddedMaxRowsListBasic
 100 25 TestEmbeddedRemovedBackendHealRejectionPerBackend
 
 100 26 TestEmbeddedDoltRemoteAdd_JSON_AllowGitOrigin_WarningOnStderr
 100 26 TestEmbeddedExternalMutationPolicy
+100 26 TestEmbeddedInitChangeDirFreshRepo
 100 26 TestEmbeddedPersistentPreRunLogsAndSkipsIdentityCheckForFreshEmbeddedWorkspace
 
 100 27 TestEmbeddedDoctorExportCheckRefreshedFileIsClean
@@ -183,10 +187,12 @@
 
 100 37 TestEmbeddedAutoPruneBoundsTheJournalAfterAMutatingCommand
 100 37 TestEmbeddedDoltRemoteResetData_CloudRemoteRefused
+100 37 TestEmbeddedInitChangeDirRelativePath
 100 37 TestEmbeddedMaxRowsDepTreeAndDuplicates
 100 37 TestEmbeddedSpawnMolecule_SubstitutesTemplatedStepFields
 
 100 38 TestEmbeddedGraphConcurrent
+100 38 TestEmbeddedInitChangeDirRefusesBadDirectory
 100 38 TestEmbeddedRoutedCreateJournalsIntoTheTargetWorkspace
 100 38 TestEmbeddedUnclaimIfAssigneeFlagValidation
 
@@ -321,17 +327,20 @@
 100 62 TestEmbeddedAutoPruneDoesNotRunForReadOnlyCommands
 100 62 TestEmbeddedDoltRemoteResetData_GitBacked
 100 62 TestEmbeddedGateCheckSkipsTemplateGates
+100 62 TestEmbeddedInitChangeDirDot
 100 62 TestEmbeddedReadyBlockersAndLabels
 100 62 TestEmbeddedUnclaimIfAssigneeCLI
 
 100 63 TestEmbeddedDepAndLinkBatchAutoCommitDoesNotAdvanceHead
 100 63 TestEmbeddedGateCheckLimitCountsOnlyLiveGates
 100 63 TestEmbeddedIfRevisionDeletePreflightGoneParentIsPreconditionFailed
+100 63 TestEmbeddedInitChangeDirClonedWorkspaceScaffoldsTarget
 100 63 TestEmbeddedListPageEdges
 
 100 64 TestEmbeddedAutoExportExcludeOwner_config
 100 64 TestEmbeddedDoltRemoteAdd_NoGitOrigin_ProceedsNormally
 100 64 TestEmbeddedGateWaiterCheckLifecycle
+100 64 TestEmbeddedInitChangeDirRefusesInitializedTarget
 100 64 TestEmbeddedPromoteMovesAWispParent
 100 64 TestEmbeddedSpawnMolecule_PreservesStepLabels
 
@@ -399,6 +408,7 @@
 100 70 TestEmbeddedRoutedMutatingSiblingAssignTagDepTag
 
 100 71 TestEmbeddedCloseJSONReportsMoleculeAutoClose
+100 71 TestEmbeddedInitChangeDirNestedRepoUnderWorkspace
 100 71 TestEmbeddedInitRoleRoutingExplicitDefault
 100 71 TestEmbeddedPrimeChangeDirRedirectNoticeFollowsTarget
 100 71 TestEmbeddedRoutedCreateHonorsTheEnvOverrideOverTheTargetsConfig

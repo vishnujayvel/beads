@@ -101,7 +101,8 @@ var changeDirEnvSnapshot map[string]envSnapshotValue
 //     beads.FindBeadsDir(), which accepts any ancestor .beads/ carrying so much
 //     as a config.yaml — including the legacy user-level ~/.beads/config.yaml;
 //   - `bd -C <dir>` exports one too (applyChangeDirSelection), which names a
-//     beads dir without moving the working directory.
+//     beads dir without moving the working directory, for every command but
+//     init (which runs from <dir> and exports nothing).
 //
 // Neither is the caller saying "use this". Consult this snapshot, not the live
 // environment, when the answer must mean caller intent (GH#4635).
@@ -1281,16 +1282,9 @@ func resolveChangeDirBeadsDir(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", nil
 	}
-	absPath, err := filepath.Abs(path)
+	absPath, err := changeDirPath(path)
 	if err != nil {
-		return "", fmt.Errorf("cannot resolve -C directory %q: %w", path, err)
-	}
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return "", fmt.Errorf("cannot use -C directory %q: %w", path, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("cannot use -C directory %q: not a directory", path)
+		return "", err
 	}
 	beadsDir := beads.FindBeadsDirFrom(absPath)
 	if beadsDir == "" {
@@ -1302,9 +1296,9 @@ func resolveChangeDirBeadsDir(path string) (string, error) {
 // beadsDirProvidedAtStartup records whether BEADS_DIR carries user intent: it
 // was present in the environment when the process started, or a .beads/.env
 // selector file set it (loadBeadsSelectionEnvFile). Internal rebinds set
-// BEADS_DIR for every command (prepareSelectedCommandContext,
-// applyChangeDirSelection), so by the time role detection runs, the live env
-// var can no longer say who set it.
+// BEADS_DIR for every command (prepareSelectedCommandContext, and
+// applyChangeDirSelection for every command but init), so by the time role
+// detection runs, the live env var can no longer say who set it.
 var beadsDirProvidedAtStartup = os.Getenv("BEADS_DIR") != ""
 
 // explicitBeadsSelection reports whether the active beads project was selected
@@ -1315,9 +1309,47 @@ func explicitBeadsSelection() bool {
 	return beadsDirProvidedAtStartup || strings.TrimSpace(changeDir) != ""
 }
 
-func applyChangeDirSelection() error {
+// changeDirPath is the absolute -C directory, refused when it is missing or
+// not a directory.
+func changeDirPath(path string) (string, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve -C directory %q: %w", path, err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot use -C directory %q: %w", path, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("cannot use -C directory %q: not a directory", path)
+	}
+	return absPath, nil
+}
+
+// changeDirEntered records a `bd -C <dir> init` that moved the working
+// directory, so restoreChangeDirSelection can move it back.
+var changeDirEntered *changeDirEntry
+
+type changeDirEntry struct {
+	prevWD  string
+	flagArg string
+}
+
+// applyChangeDirSelection binds `bd -C <dir>` for cmd. bd init runs from
+// <dir>, exactly as `bd init` started there (GH#7985): its target, git setup
+// and scaffolding all follow the working directory, and an ancestor workspace
+// found from <dir> is not its target. Every other command keeps its working
+// directory and reads the workspace discovery finds from <dir> through
+// BEADS_DIR.
+func applyChangeDirSelection(cmd *cobra.Command) error {
+	// An entry a failed command left behind (cobra skips PersistentPostRunE
+	// on error) must not send a later command's restore to its directory.
+	changeDirEntered = nil
 	if strings.TrimSpace(changeDir) == "" {
 		return nil
+	}
+	if cmd == initCmd {
+		return enterChangeDir()
 	}
 	beadsDir, err := resolveChangeDirBeadsDir(changeDir)
 	if err != nil {
@@ -1332,7 +1364,36 @@ func applyChangeDirSelection() error {
 	return nil
 }
 
+// enterChangeDir moves the working directory to the -C directory for bd init.
+// While init runs, -C reads as unset, as for `bd init` in <dir>, which also
+// keeps a relative -C from resolving a second time; the configuration the
+// package init loaded from the caller's directory is reloaded from <dir>.
+func enterChangeDir() error {
+	dir, err := changeDirPath(changeDir)
+	if err != nil {
+		return HandleError("%v", err)
+	}
+	prevWD, err := os.Getwd()
+	if err != nil {
+		return HandleError("cannot use -C directory %q: %v", changeDir, err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		return HandleError("cannot use -C directory %q: %v", changeDir, err)
+	}
+	changeDirEntered = &changeDirEntry{prevWD: prevWD, flagArg: changeDir}
+	changeDir = ""
+	if err := config.Initialize(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to initialize config: %v\n", err)
+	}
+	return nil
+}
+
 func restoreChangeDirSelection() {
+	if entry := changeDirEntered; entry != nil {
+		changeDirEntered = nil
+		_ = os.Chdir(entry.prevWD)
+		changeDir = entry.flagArg
+	}
 	if changeDirEnvSnapshot == nil {
 		return
 	}
@@ -1435,7 +1496,7 @@ var rootCmd = &cobra.Command{
 		debug.SetVerbose(verboseFlag)
 		debug.SetQuiet(quietFlag)
 
-		if err := applyChangeDirSelection(); err != nil {
+		if err := applyChangeDirSelection(cmd); err != nil {
 			return err
 		}
 
