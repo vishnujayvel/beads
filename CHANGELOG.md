@@ -170,6 +170,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remote URL. See
   [Sync failures](docs/recovery/sync-failures.md#credentials-in-a-remote-url-and-merge-commits).
 
+- **`bd create --repo <remote-url>` no longer writes the remote URL into a
+  merge commit.** The cache that `bd create --repo` writes through (and
+  `bd repo sync` refreshes) refreshed its clone with `dolt pull origin main`. When a create
+  whose push failed had left a local commit and the remote had moved on, that
+  pull's merge commit read `Merge branch 'main' of <remote URL> into main`,
+  token included, and the next push published it. The cache now runs
+  `dolt fetch origin main` and `dolt merge origin/main`, so the commit reads
+  `Merge branch 'origin/main' into main`. Rotate any token that was in such a
+  remote URL. (#8434)
+
 - **The Dolt server bd launches no longer lets SQL read and write any file.**
   bd left Dolt's `secure_file_priv` at its default, the empty string, so
   `LOAD_FILE`, `LOAD DATA INFILE` and `SELECT ... INTO OUTFILE` reached every

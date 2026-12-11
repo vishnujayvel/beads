@@ -2,6 +2,7 @@ package remotecache
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -274,6 +275,72 @@ func TestPush(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "pushed") {
 		t.Errorf("expected 'pushed' in verification output, got: %s", out)
+	}
+}
+
+// doltIn runs dolt with args in dir and returns its stdout.
+func doltIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("dolt", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		stderr := ""
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = string(exitErr.Stderr)
+		}
+		t.Fatalf("dolt %s in %s: %v\n%s%s", strings.Join(args, " "), dir, err, out, stderr)
+	}
+	return string(out)
+}
+
+// TestEnsureRefreshMergeNamesTheTrackingRef is a regression test for #8434: a
+// refresh that must merge (a commit the cache could not push, a remote that
+// moved on) names the tracking ref, never the remote URL, which can carry a
+// token that Push would publish; and it keeps both sides' rows.
+func TestEnsureRefreshMergeNamesTheTrackingRef(t *testing.T) {
+	skipIfNoDolt(t)
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	remoteURL := initDoltRemote(t, filepath.Join(tmpDir, "remote"))
+	cache := &Cache{Dir: filepath.Join(tmpDir, "cache")}
+	if _, err := cache.Ensure(ctx, remoteURL); err != nil {
+		t.Fatalf("Ensure (cold) failed: %v", err)
+	}
+	target := cache.cloneTarget(remoteURL)
+
+	// Another clone moves the remote on.
+	peer := filepath.Join(tmpDir, "peer")
+	doltIn(t, tmpDir, "clone", remoteURL, peer)
+	doltIn(t, peer, "sql", "-q", "INSERT INTO test_table VALUES (2, 'from-peer')")
+	doltIn(t, peer, "commit", "-Am", "peer row")
+	doltIn(t, peer, "push", "origin", "main")
+
+	// The cache holds a commit it never pushed.
+	doltIn(t, target, "sql", "-q", "INSERT INTO test_table VALUES (1, 'unpushed')")
+	doltIn(t, target, "commit", "-Am", "local row")
+
+	if _, err := cache.Ensure(ctx, remoteURL); err != nil {
+		t.Fatalf("Ensure (warm, diverged) failed: %v", err)
+	}
+
+	log := doltIn(t, target, "log", "-n", "5")
+	remotePath := strings.TrimPrefix(remoteURL, "file://")
+	if strings.Contains(log, remotePath) {
+		t.Errorf("a refresh merge commit quotes the remote URL:\n%s", log)
+	}
+	if !strings.Contains(log, "Merge branch 'origin/main' into main") {
+		t.Errorf("dolt log has no merge of the tracking ref; the check above proves nothing:\n%s", log)
+	}
+	rows := doltIn(t, target, "sql", "-r", "csv", "-q", "SELECT name FROM test_table ORDER BY id")
+	for _, want := range []string{"unpushed", "from-peer"} {
+		if !strings.Contains(rows, want) {
+			t.Errorf("after the refresh, test_table = %q, want %q kept or merged in", rows, want)
+		}
+	}
+	if err := cache.Push(ctx, remoteURL); err != nil {
+		t.Fatalf("Push after the merge failed: %v", err)
 	}
 }
 

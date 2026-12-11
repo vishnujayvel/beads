@@ -78,8 +78,9 @@ func (c *Cache) lockPath(remoteURL string) string {
 	return filepath.Join(c.entryDir(remoteURL), ".lock")
 }
 
-// Ensure clones the remote if not cached (cold start), or pulls if already
-// cached (warm start). Returns the cache entry directory path.
+// Ensure clones the remote if not cached (cold start), or refreshes the clone
+// with doltRefresh if already cached (warm start). Returns the cache entry
+// directory path.
 //
 // Auth credentials are inherited from environment variables:
 // DOLT_REMOTE_USER, DOLT_REMOTE_PASSWORD, or DoltHub credentials
@@ -98,7 +99,7 @@ func (c *Cache) Ensure(ctx context.Context, remoteURL string) (string, error) {
 		return "", fmt.Errorf("failed to create cache entry dir: %w", err)
 	}
 
-	// Acquire exclusive lock for clone/pull
+	// Acquire exclusive lock for clone/refresh
 	lock, err := c.acquireLock(ctx, remoteURL)
 	if err != nil {
 		return "", fmt.Errorf("failed to acquire cache lock: %w", err)
@@ -107,21 +108,21 @@ func (c *Cache) Ensure(ctx context.Context, remoteURL string) (string, error) {
 
 	target := c.cloneTarget(remoteURL)
 	if c.doltExists(target) {
-		// Warm start: skip pull if the cache is still fresh
+		// Warm start: skip the refresh if the cache is still fresh
 		if c.FreshFor > 0 {
 			meta := c.readMeta(remoteURL)
 			age := time.Since(time.Unix(0, meta.LastPull))
 			if age < c.FreshFor {
-				debug.Logf("remotecache: skipping pull for %s (%.1fs old, fresh for %.0fs)\n",
+				debug.Logf("remotecache: skipping refresh for %s (%.1fs old, fresh for %.0fs)\n",
 					remoteURL, age.Seconds(), c.FreshFor.Seconds())
 				return entry, nil
 			}
 		}
 		if err := requireDoltCLIVersion(ctx, doltBin); err != nil {
-			return "", fmt.Errorf("dolt pull for %s: %w", remedy.PrintedValue(remoteURL), err)
+			return "", fmt.Errorf("refreshing the cache of %s: %w", remedy.PrintedValue(remoteURL), err)
 		}
-		if err := c.doltPull(ctx, target); err != nil {
-			return "", fmt.Errorf("dolt pull failed for %s: %w", remedy.PrintedValue(remoteURL), err)
+		if err := c.doltRefresh(ctx, target); err != nil {
+			return "", fmt.Errorf("refreshing the cache of %s: %w", remedy.PrintedValue(remoteURL), err)
 		}
 	} else {
 		// Cold start: clone
@@ -213,10 +214,10 @@ func (c *Cache) doltClone(ctx context.Context, remoteURL, target string) error {
 }
 
 // requireDoltCLIVersion refuses doltBin, the dolt on PATH that the cache
-// clones, pulls and pushes with, when its `dolt version` reports a release
-// below doltversion.RequiredMin, before that transfer runs. No sql-server
-// holds a cache entry, so the binary's own engine runs the transfer, and a
-// pull's merge, there. It applies the same policy as
+// clones, fetches, merges and pushes with, when its `dolt version` reports a
+// release below doltversion.RequiredMin, before that transfer runs. No
+// sql-server holds a cache entry, so the binary's own engine runs the
+// transfer, and the refresh's merge, there. It applies the same policy as
 // doltserver.RequireDoltBinaryVersion, which this package cannot call
 // (doltserver imports internal/storage/doltutil, which imports
 // remotecache): a version that cannot be determined, or
@@ -247,11 +248,17 @@ func doltCloneArgs(remoteURL, target string) []string {
 	return append(args, remoteURL, target)
 }
 
-// doltPull pulls from origin in the given database directory.
-func (c *Cache) doltPull(ctx context.Context, dbDir string) error {
-	cmd := doltCmd(ctx, dbDir, "pull", "origin", "main")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w\nOutput: %s", err, output)
+// doltRefresh brings the clone in dbDir up to origin's main with a fetch and
+// a merge of the tracking ref, never `dolt pull`: a pull that merges writes
+// "Merge branch 'main' of <remote URL> into main", the URL can carry a token,
+// and Push would publish that commit (#8434). The merge of origin/main reads
+// "Merge branch 'origin/main' into main".
+func (c *Cache) doltRefresh(ctx context.Context, dbDir string) error {
+	for _, args := range [][]string{{"fetch", "origin", "main"}, {"merge", "origin/main"}} {
+		cmd := doltCmd(ctx, dbDir, args...)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("dolt %s: %w\nOutput: %s", args[0], err, output)
+		}
 	}
 	return nil
 }

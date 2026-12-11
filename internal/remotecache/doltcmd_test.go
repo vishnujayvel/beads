@@ -8,7 +8,7 @@ import (
 	"github.com/steveyegge/beads/internal/githooksenv"
 )
 
-// Cache push/clone/pull run git plumbing for a git+ remote: the spawned env
+// Cache clone/fetch/push run git plumbing for a git+ remote: the spawned env
 // needs git tracing scrubbed and templated hooks disabled (GH#4272).
 func TestDoltCmdEnvIsGuarded(t *testing.T) {
 	t.Setenv("GIT_TRACE", "1")

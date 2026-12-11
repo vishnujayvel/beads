@@ -475,7 +475,8 @@ Merge branch 'main' of git+https://x-access-token:<token>@github.com/org/repo in
 Dolt data could read the token in `dolt log`.
 
 Server-mode pulls now fetch and then merge the tracking ref, as embedded mode
-does, so the merge commit reads:
+does, and so does the cache of a remote repository that `bd create --repo
+<url>` writes through, so the merge commit reads:
 
 ```
 Merge branch 'origin/main' into main
