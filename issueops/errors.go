@@ -517,6 +517,26 @@ func (e *DependencyEndpointNotFoundError) Error() string {
 // Unwrap makes DependencyEndpointNotFoundError match the refusal it carries.
 func (e *DependencyEndpointNotFoundError) Unwrap() error { return e.Err }
 
+// WaitsForStallError is returned when an edge would leave a waits-for gate
+// unable to clear (gastownhall/beads#7292). Waiter waits for Spawner's
+// children, and Path leads from the new edge back to itself through hops that
+// each carry blockedness on, so once Spawner has an open child those children
+// stay blocked for as long as Waiter is and nothing on the loop is ever ready.
+// It unwraps to ErrDependencyCycle: the loop is a cycle of the readiness graph.
+type WaitsForStallError struct {
+	// Path is the loop, starting at the new edge's source and ending there.
+	Path    []string
+	Waiter  string
+	Spawner string
+}
+
+func (e *WaitsForStallError) Error() string {
+	return fmt.Sprintf("dependency cycle through a waits-for gate: %s (%s waits for %s's children, and this path keeps them blocked for as long as %s is; no edges added)",
+		strings.Join(e.Path, " → "), e.Waiter, e.Spawner, e.Waiter)
+}
+
+func (e *WaitsForStallError) Unwrap() error { return ErrDependencyCycle }
+
 // DependencyHierarchyConflictError is returned when a blocking dependency
 // would gate an issue on one of its own ancestors or descendants. Neither
 // shape is how the hierarchy expresses "wait for what is under me".

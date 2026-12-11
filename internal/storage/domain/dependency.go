@@ -194,6 +194,9 @@ type DependencySQLRepository interface {
 	// transaction. CountByIssueID above is the single-anchor, unprobed shape.
 	CountEdges(ctx context.Context, req issueops.EdgeCountRequest) (issueops.EdgeCountResult, error)
 	CycleThroughEdges(ctx context.Context, edges [][2]string) (string, error)
+	// WaitsForStallThroughEdges reports the waits-for stall any of edges
+	// closes, or nil (#7292); see storage/issueops.WaitsForStallGraph.
+	WaitsForStallThroughEdges(ctx context.Context, edges [][2]string) (*issueops.WaitsForStallError, error)
 	GetDependencyRecordsForIssues(ctx context.Context, issueIDs []string) (map[string][]*types.Dependency, error)
 	GetExternalBlockingDependencyRecords(ctx context.Context) (map[string][]*types.Dependency, error)
 	GetWispDependencyRecordsForIDs(ctx context.Context, wispIDs []string) (map[string][]*types.Dependency, error)
@@ -263,6 +266,10 @@ type DependencyUseCase interface {
 	// CycleThroughEdges reports the path of a scheduling cycle any of edges
 	// closes, or "" when none does. Each pair is (source, target).
 	CycleThroughEdges(ctx context.Context, edges [][2]string) (string, error)
+	// WaitsForStallThroughEdges is the end gate's stall check: the loop
+	// through a waits-for hop any of edges closes, or nil (#7292). Each pair is
+	// (source, target) of a waits-for or scheduling edge.
+	WaitsForStallThroughEdges(ctx context.Context, edges [][2]string) (*issueops.WaitsForStallError, error)
 	GetIssueDependencyRecords(ctx context.Context, issueIDs []string) (map[string][]*types.Dependency, error)
 	GetExternalBlockingDependencyRecords(ctx context.Context) (map[string][]*types.Dependency, error)
 
@@ -823,12 +830,15 @@ func (u *dependencyUseCaseImpl) AddDependencies(ctx context.Context, deps []*typ
 			}
 		}
 	}
-	var pairs [][2]string
+	var pairs, stallPairs [][2]string
 	for _, dep := range deps {
-		if !types.IsSchedulingEdge(dep.Type) {
-			continue
+		pair := [2]string{dep.IssueID, dep.DependsOnID}
+		if types.IsSchedulingEdge(dep.Type) {
+			pairs = append(pairs, pair)
 		}
-		pairs = append(pairs, [2]string{dep.IssueID, dep.DependsOnID})
+		if dep.Type.AffectsReadyWork() {
+			stallPairs = append(stallPairs, pair)
+		}
 	}
 	if len(pairs) > 0 {
 		cyclePath, err := u.depRepo.CycleThroughEdges(ctx, pairs)
@@ -839,6 +849,9 @@ func (u *dependencyUseCaseImpl) AddDependencies(ctx context.Context, deps []*typ
 			return BulkAddDepsResult{}, cycleErrorf("add deps: dependency cycle would be created: %s", cyclePath)
 		}
 	}
+	if err := u.checkWaitsForStall(ctx, stallPairs); err != nil {
+		return BulkAddDepsResult{}, err
+	}
 	return BulkAddDepsResult{Added: deps}, nil
 }
 
@@ -848,6 +861,27 @@ func (u *dependencyUseCaseImpl) AddDependencies(ctx context.Context, deps []*typ
 // than a second opinion about the same graph.
 func (u *dependencyUseCaseImpl) ValidateBlockingHierarchy(ctx context.Context, dep *types.Dependency) error {
 	return u.depRepo.ValidateBlockingHierarchy(ctx, dep)
+}
+
+// WaitsForStallThroughEdges passes the pairs straight to the repository walk
+// AddDependencies runs after its cycle gate.
+func (u *dependencyUseCaseImpl) WaitsForStallThroughEdges(ctx context.Context, edges [][2]string) (*issueops.WaitsForStallError, error) {
+	if len(edges) == 0 {
+		return nil, nil
+	}
+	return u.depRepo.WaitsForStallThroughEdges(ctx, edges)
+}
+
+// checkWaitsForStall is AddDependencies' stall gate, the refusal as an error.
+func (u *dependencyUseCaseImpl) checkWaitsForStall(ctx context.Context, edges [][2]string) error {
+	stall, err := u.WaitsForStallThroughEdges(ctx, edges)
+	if err != nil {
+		return fmt.Errorf("add deps: final waits-for check: %w", err)
+	}
+	if stall != nil {
+		return stall
+	}
+	return nil
 }
 
 // CycleThroughEdges passes the pairs straight to the repository walk

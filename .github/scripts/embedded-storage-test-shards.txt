@@ -202,6 +202,7 @@
 40 5 TestWithPeerAuth
 
 40 6 TestCreateBatchFastPathsMatchPerRowApplyWaitsFor_Embedded
+40 6 TestEmbeddedDependencyEditorRefusesAWaitsForGateThatCanNeverClear
 40 6 TestEmbeddedIgnoredMigration0030RestoresALostTombstoneTable
 40 6 TestEmbeddedMergeAndSettleFKCascadeRepair
 40 6 TestEmbeddedMergeAndSettleSkipsNonMemoryConfigConflict
@@ -232,6 +233,7 @@
 40 8 TestEmbeddedReaderGetBriefDepsProjectsTheDependencyRows
 40 8 TestEmbeddedRelationsOrdersNeighborsFromBothPlanesTogether
 40 8 TestEmbeddedReopenIssueCategorySemantics
+40 8 TestEmbeddedWaitsForStallGateMatchesReadiness
 40 8 TestGetIssueCommentsPageEmbedded
 40 8 TestJournalShapeProbeOncePerOpen
 40 8 TestListWisps

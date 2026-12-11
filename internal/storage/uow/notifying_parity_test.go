@@ -198,6 +198,7 @@ func TestRecordingDependencyUseCaseCoversItsSurface(t *testing.T) {
 			// recorded by AddDependencies, which is declared below.
 			"ValidateBlockingHierarchy":            reads,
 			"CycleThroughEdges":                    reads,
+			"WaitsForStallThroughEdges":            reads,
 			"DetectCycleReport":                    reads,
 			"DetectCycles":                         reads,
 			"GetBlockingInfo":                      reads,

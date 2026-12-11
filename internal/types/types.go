@@ -1642,7 +1642,9 @@ const (
 //
 // WAITS-FOR IS DELIBERATELY OUTSIDE IT. That edge also affects readiness, but
 // its gate clears on the spawner's CHILDREN rather than on the spawner, so a
-// waits-for edge cannot close a cycle the way a blocking one does.
+// loop through it is not a cycle the way a blocking one is. A loop through it
+// can still leave the gate unable to clear; the end gates refuse that shape
+// separately (storage/issueops.WaitsForStallGraph, #7292).
 //
 // IT LIVES HERE, next to the Dep* constants themselves, because four packages
 // walk this set and no two of them can import each other: internal/storage/

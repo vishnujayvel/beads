@@ -589,12 +589,15 @@ func (r *uowApplyRun) runEndGate(ctx context.Context) error {
 	if len(r.edges) == 0 {
 		return nil
 	}
-	var pairs [][2]string
+	var pairs, stallPairs [][2]string
 	for _, applied := range r.edges {
-		if !types.IsSchedulingEdge(applied.dep.Type) {
-			continue
+		pair := [2]string{applied.dep.IssueID, applied.dep.DependsOnID}
+		if types.IsSchedulingEdge(applied.dep.Type) {
+			pairs = append(pairs, pair)
 		}
-		pairs = append(pairs, [2]string{applied.dep.IssueID, applied.dep.DependsOnID})
+		if applied.dep.Type.AffectsReadyWork() {
+			stallPairs = append(stallPairs, pair)
+		}
 	}
 	cyclePath, err := r.uw.DependencyUseCase().CycleThroughEdges(ctx, pairs)
 	if err != nil {
@@ -602,6 +605,13 @@ func (r *uowApplyRun) runEndGate(ctx context.Context) error {
 	}
 	if cyclePath != "" {
 		return domain.NewCycleError("dependency cycle would be created: %s (no edges added; run 'bd dep cycles' for analysis)", cyclePath)
+	}
+	stall, err := r.uw.DependencyUseCase().WaitsForStallThroughEdges(ctx, stallPairs)
+	if err != nil {
+		return fmt.Errorf("final waits-for check failed (no edges added): %w", err)
+	}
+	if stall != nil {
+		return stall
 	}
 	for _, applied := range r.edges {
 		if storageissueops.IsExternalDepTarget(applied.dep.IssueID, applied.dep.DependsOnID) {

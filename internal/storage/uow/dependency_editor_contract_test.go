@@ -57,6 +57,7 @@ func TestUOWDependencyEditorContract(t *testing.T) {
 		{name: "WritesTheTargetIntoItsTypedColumn", run: conformance.RunDependencyEditorWritesTheTargetIntoItsTypedColumn},
 		{name: "RefusesBlockingEdgeAcrossAWispHierarchy", run: conformance.RunDependencyEditorRefusesBlockingEdgeAcrossAWispHierarchy},
 		{name: "RefusesACycleThroughAParentChildHop", run: conformance.RunDependencyEditorRefusesACycleThroughAParentChildHop},
+		{name: "RefusesAWaitsForGateThatCanNeverClear", run: conformance.RunDependencyEditorRefusesAWaitsForGateThatCanNeverClear},
 		{name: "RefusesASamePlaneEdgeClosingACrossPlaneCycle", run: conformance.RunDependencyEditorRefusesASamePlaneEdgeClosingACrossPlaneCycle},
 		{name: "AddMarksItsSourceInTheSameVerb", run: conformance.RunDependencyEditorAddMarksItsSourceInTheSameVerb},
 		{name: "RemoveUnmarksItsSourceAndDescendants", run: conformance.RunDependencyEditorRemoveUnmarksItsSourceAndDescendants},

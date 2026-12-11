@@ -205,6 +205,12 @@ func TestDependencyEditorRefusesACycleThroughAParentChildHop(t *testing.T) {
 	conformance.RunDependencyEditorRefusesACycleThroughAParentChildHop(t, ctx, fixture)
 }
 
+func TestDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t *testing.T) {
+	fixture, ctx, cleanup := newDoltDependencyEditorFixture(t, "wfstall")
+	defer cleanup()
+	conformance.RunDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t, ctx, fixture)
+}
+
 func TestDependencyEditorRefusesASamePlaneEdgeClosingACrossPlaneCycle(t *testing.T) {
 	fixture, ctx, cleanup := newDoltDependencyEditorFixture(t, "splane")
 	defer cleanup()

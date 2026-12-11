@@ -53,6 +53,9 @@ func TestBatchApplyContract(t *testing.T) {
 	t.Run("EndGateRefusesAHierarchyTheRequestBuilt", func(t *testing.T) {
 		conformance.RunBatchApplyEndGateRefusesAHierarchyTheRequestBuilt(t, ctx, fixture)
 	})
+	t.Run("EndGateRefusesAWaitsForGateThatCanNeverClear", func(t *testing.T) {
+		conformance.RunBatchApplyEndGateRefusesAWaitsForGateThatCanNeverClear(t, ctx, fixture)
+	})
 	t.Run("EndGateCycleSurvivesSkipPerEdgeCycleCheck", func(t *testing.T) {
 		conformance.RunBatchApplyEndGateCycleSurvivesSkipPerEdgeCycleCheck(t, ctx, fixture)
 	})

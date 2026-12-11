@@ -75,6 +75,11 @@ func TestBatchApplyContract(t *testing.T) {
 		defer cancel()
 		conformance.RunBatchApplyEndGateRefusesAHierarchyTheRequestBuilt(t, ctx, fixture)
 	})
+	t.Run("EndGateRefusesAWaitsForGateThatCanNeverClear", func(t *testing.T) {
+		ctx, cancel := testContext(t)
+		defer cancel()
+		conformance.RunBatchApplyEndGateRefusesAWaitsForGateThatCanNeverClear(t, ctx, fixture)
+	})
 	t.Run("EndGateCycleSurvivesSkipPerEdgeCycleCheck", func(t *testing.T) {
 		ctx, cancel := testContext(t)
 		defer cancel()

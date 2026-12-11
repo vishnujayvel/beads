@@ -215,31 +215,59 @@ func addDependencyEdgeInTx(ctx context.Context, tx *sql.Tx, request publicops.Ad
 	return tables, nil
 }
 
-// checkAddedEdgesForCycles runs the whole-graph gate over the scheduling edges
-// this request added. Per-edge probes cannot see a path that only closes once
+// checkAddedEdgesForCycles runs the whole-graph gate over the edges this
+// request added. Per-edge probes cannot see a path that only closes once
 // several of the request's own edges exist, and SkipPerEdgeCycleCheck turns
 // them off entirely, so this is the check that actually holds the invariant.
 //
-// The message is built through domain.NewCycleError so it errors.Is-matches
+// It has two halves. The cycle half walks the scheduling edges; its message is
+// built through domain.NewCycleError so it errors.Is-matches
 // ErrDependencyCycle while rendering byte-for-byte what the direct bulk path
-// already prints.
+// already prints. The stall half refuses a loop through a waits-for hop that
+// would leave the gate unable to clear (#7292, WaitsForStallGraph).
 func checkAddedEdgesForCycles(ctx context.Context, tx *sql.Tx, edges []publicops.DependencyEdge) error {
-	var pairs [][2]string
+	var cyclePairs, stallPairs [][2]string
 	for _, edge := range edges {
-		if !types.IsSchedulingEdge(edge.Type) {
-			continue
+		pair := [2]string{edge.IssueID, edge.DependsOnID}
+		if types.IsSchedulingEdge(edge.Type) {
+			cyclePairs = append(cyclePairs, pair)
 		}
-		pairs = append(pairs, [2]string{edge.IssueID, edge.DependsOnID})
+		if edge.Type.AffectsReadyWork() {
+			stallPairs = append(stallPairs, pair)
+		}
 	}
-	if len(pairs) == 0 {
+	if len(stallPairs) == 0 {
 		return nil
 	}
-	graph := make(map[string][]string)
-	if err := AppendSchedulingGraphInTx(ctx, tx, cycleDetectionTables(), graph); err != nil {
-		return fmt.Errorf("final cycle check failed (no edges added): %w", err)
+	stall := NewWaitsForStallGraph()
+	if len(cyclePairs) > 0 {
+		graph := make(map[string][]string)
+		if err := AppendSchedulingAndStallGraphsInTx(ctx, tx, cycleDetectionTables(), graph, stall); err != nil {
+			return fmt.Errorf("final cycle check failed (no edges added): %w", err)
+		}
+		if cyclePath := CycleThroughEdgesInGraph(graph, cyclePairs); cyclePath != "" {
+			return domain.NewCycleError("dependency cycle would be created: %s (no edges added; run 'bd dep cycles' for analysis)", cyclePath)
+		}
+	} else if err := readWaitsForStallGraphInTx(ctx, tx, stall); err != nil {
+		return err
 	}
-	if cyclePath := CycleThroughEdgesInGraph(graph, pairs); cyclePath != "" {
-		return domain.NewCycleError("dependency cycle would be created: %s (no edges added; run 'bd dep cycles' for analysis)", cyclePath)
+	if found := stall.StallThroughEdges(stallPairs); found != nil {
+		return found
+	}
+	return nil
+}
+
+// readWaitsForStallGraphInTx fills g for a request with no scheduling edge,
+// reading the waits-for edges first and the rest only when there is one.
+func readWaitsForStallGraphInTx(ctx context.Context, tx *sql.Tx, g *WaitsForStallGraph) error {
+	if err := AppendWaitsForEdgesInTx(ctx, tx, cycleDetectionTables(), g); err != nil {
+		return fmt.Errorf("final waits-for check failed (no edges added): %w", err)
+	}
+	if !g.HasWaitsFor() {
+		return nil
+	}
+	if err := AppendWaitsForStallScheduleInTx(ctx, tx, cycleDetectionTables(), g); err != nil {
+		return fmt.Errorf("final waits-for check failed (no edges added): %w", err)
 	}
 	return nil
 }

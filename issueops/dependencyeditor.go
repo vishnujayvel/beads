@@ -156,7 +156,9 @@ type DependencyEditor interface {
 	// request and writes nothing — a self-dependency (ErrSelfDependency), an
 	// explicit edge from a dotted-id child to its own ancestor
 	// (*DottedChildDependencyError), a scheduling cycle (ErrDependencyCycle),
-	// a conflicting type on a pair that already has an edge
+	// a loop that would leave a waits-for gate unable to clear (it matches
+	// ErrDependencyCycle; the local stores return *WaitsForStallError), a
+	// conflicting type on a pair that already has an edge
 	// (*DependencyTypeConflictError), a blocking edge that would gate an issue
 	// on its own ancestor or descendant (*DependencyHierarchyConflictError),
 	// or a SOURCE that does not exist (ErrDependencySourceNotFound).

@@ -361,6 +361,10 @@ func TestServedDependencyEditorRefusesACycleThroughAParentChildHop(t *testing.T)
 	conformance.RunDependencyEditorRefusesACycleThroughAParentChildHop(t, t.Context(), newServedDependencyEditorFixture(t, "hd29"))
 }
 
+func TestServedDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t *testing.T) {
+	conformance.RunDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t, t.Context(), newServedDependencyEditorFixture(t, "hd42"))
+}
+
 func TestServedDependencyEditorRefusesASamePlaneEdgeClosingACrossPlaneCycle(t *testing.T) {
 	conformance.RunDependencyEditorRefusesASamePlaneEdgeClosingACrossPlaneCycle(t, t.Context(), newServedDependencyEditorFixture(t, "hd30"))
 }

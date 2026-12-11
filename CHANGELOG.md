@@ -1693,6 +1693,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A waits-for gate that could never clear is refused.** `bd dep add`,
+  `bd create --graph` and the HTTP `addDependencies` and `batchApply` routes
+  stored a loop through a `waits-for` edge, such as a parent waiting for a
+  task that blocks on the parent's own child, or a waiter whose spawner has a
+  child that blocks on the waiter. Nothing on such a loop is ever ready. The
+  shared dependency editor and batch applier now refuse the edge that closes
+  it with a dependency-cycle error; the local stores also name the loop. A
+  parent waiting for its own child, the close-gate idiom, is still accepted:
+  its reason lies inside its own subtree, so it darkens no child. Single-edge
+  writes (`bd batch`, `bd update --parent`, formula pours) are not checked
+  yet. (#7292)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

@@ -1755,6 +1755,122 @@ func RunDependencyEditorRefusesACycleThroughAParentChildHop(t *testing.T, ctx co
 	}
 }
 
+// RunDependencyEditorRefusesAWaitsForGateThatCanNeverClear pins #7292. A
+// waits-for edge clears on its spawner's children, so the scheduling-only
+// cycle walk leaves it out; but when the spawner leads back to the waiter
+// through hops that each pass blockedness on, the spawner's children stay
+// blocked for as long as the waiter is and nothing on the loop is ever ready.
+// The role refuses whichever edge closes such a loop, with nothing written.
+//
+// POSITIVE HALF: a parent waiting for its own child (the close-gate idiom: its
+// reason is inside its own subtree, so it darkens no child) and a sibling
+// aggregator waiting for its spawner both land.
+func RunDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t *testing.T, ctx context.Context, fixture DependencyEditorFixture) {
+	t.Helper()
+	add := func(edges ...publicops.DependencyEdge) error {
+		_, err := fixture.Editor.AddDependencies(ctx, publicops.AddDependenciesRequest{Actor: "writer", Edges: edges})
+		return err
+	}
+	seed := func(ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			seedDependencyEditorIssue(t, ctx, fixture, id)
+		}
+	}
+	// stallShape names a parent, its child, and a middle node outside the
+	// parent's subtree: parent waits for mid, mid blocks on child.
+	stallShape := func(tag string) (parent, mid, child string) {
+		parent = fixture.IssuePrefix + "-wfstall-" + tag + "-p"
+		mid = fixture.IssuePrefix + "-wfstall-" + tag + "-m"
+		child = fixture.IssuePrefix + "-wfstall-" + tag + "-c"
+		seed(parent, mid, child)
+		return parent, mid, child
+	}
+
+	// Closed by the waits-for edge.
+	parent, mid, child := stallShape("wf")
+	if err := add(
+		publicops.DependencyEdge{IssueID: child, DependsOnID: parent, Type: publicops.DepParentChild},
+		publicops.DependencyEdge{IssueID: mid, DependsOnID: child, Type: publicops.DepBlocks},
+	); err != nil {
+		t.Fatalf("seed the hierarchy and the blocking hop: %v", err)
+	}
+	err := add(publicops.DependencyEdge{IssueID: parent, DependsOnID: mid, Type: publicops.DepWaitsFor})
+	if !errors.Is(err, publicops.ErrDependencyCycle) {
+		t.Fatalf("a parent waiting for a node that blocks on its child: error = %v, want ErrDependencyCycle", err)
+	}
+	// The HTTP leg answers the cycle code without the typed error; the
+	// in-process legs carry it.
+	var stall *publicops.WaitsForStallError
+	if errors.As(err, &stall) && (stall.Waiter != parent || stall.Spawner != mid) {
+		t.Errorf("stall = %#v, want waiter %s and spawner %s", stall, parent, mid)
+	}
+	assertDependencyEditorNoEdgesFrom(t, ctx, fixture, parent)
+
+	// The whole loop in one request, the parent-child edge listed last.
+	rParent, rMid, rChild := stallShape("req")
+	if err := add(
+		publicops.DependencyEdge{IssueID: rParent, DependsOnID: rMid, Type: publicops.DepWaitsFor},
+		publicops.DependencyEdge{IssueID: rMid, DependsOnID: rChild, Type: publicops.DepBlocks},
+		publicops.DependencyEdge{IssueID: rChild, DependsOnID: rParent, Type: publicops.DepParentChild},
+	); !errors.Is(err, publicops.ErrDependencyCycle) {
+		t.Fatalf("the loop built in one request: error = %v, want ErrDependencyCycle", err)
+	}
+	assertDependencyEditorNoEdgesFrom(t, ctx, fixture, rParent, rMid, rChild)
+
+	// Closed by the blocking edge.
+	bParent, bMid, bChild := stallShape("blk")
+	if err := add(
+		publicops.DependencyEdge{IssueID: bChild, DependsOnID: bParent, Type: publicops.DepParentChild},
+		publicops.DependencyEdge{IssueID: bParent, DependsOnID: bMid, Type: publicops.DepWaitsFor},
+	); err != nil {
+		t.Fatalf("seed the hierarchy and the waits-for hop: %v", err)
+	}
+	if err := add(publicops.DependencyEdge{IssueID: bMid, DependsOnID: bChild, Type: publicops.DepBlocks}); !errors.Is(err, publicops.ErrDependencyCycle) {
+		t.Fatalf("a blocking edge closing the loop through a waits-for hop: error = %v, want ErrDependencyCycle", err)
+	}
+	assertDependencyEditorNoEdgesFrom(t, ctx, fixture, bMid)
+
+	// A spawner's child that blocks on the waiter never closes, so the
+	// all-children gate never clears.
+	waiter := fixture.IssuePrefix + "-wfstall-kid-w"
+	spawnerS := fixture.IssuePrefix + "-wfstall-kid-s"
+	kid := fixture.IssuePrefix + "-wfstall-kid-c"
+	seed(waiter, spawnerS, kid)
+	if err := add(
+		publicops.DependencyEdge{IssueID: kid, DependsOnID: spawnerS, Type: publicops.DepParentChild},
+		publicops.DependencyEdge{IssueID: kid, DependsOnID: waiter, Type: publicops.DepBlocks},
+	); err != nil {
+		t.Fatalf("seed the spawner's child blocking on the waiter: %v", err)
+	}
+	if err := add(publicops.DependencyEdge{IssueID: waiter, DependsOnID: spawnerS, Type: publicops.DepWaitsFor}); !errors.Is(err, publicops.ErrDependencyCycle) {
+		t.Fatalf("a waiter whose spawner's child blocks on it: error = %v, want ErrDependencyCycle", err)
+	}
+	assertDependencyEditorNoEdgesFrom(t, ctx, fixture, waiter)
+
+	gate := fixture.IssuePrefix + "-wfstall-gate-p"
+	gateChild := fixture.IssuePrefix + "-wfstall-gate-c"
+	seed(gate, gateChild)
+	if err := add(
+		publicops.DependencyEdge{IssueID: gateChild, DependsOnID: gate, Type: publicops.DepParentChild},
+		publicops.DependencyEdge{IssueID: gate, DependsOnID: gateChild, Type: publicops.DepWaitsFor},
+	); err != nil {
+		t.Fatalf("a parent waiting for its own child: %v — its reason is inside its subtree, so it darkens nothing", err)
+	}
+
+	root := fixture.IssuePrefix + "-wfstall-fan-r"
+	spawner := fixture.IssuePrefix + "-wfstall-fan-s"
+	aggregate := fixture.IssuePrefix + "-wfstall-fan-a"
+	seed(root, spawner, aggregate)
+	if err := add(
+		publicops.DependencyEdge{IssueID: spawner, DependsOnID: root, Type: publicops.DepParentChild},
+		publicops.DependencyEdge{IssueID: aggregate, DependsOnID: root, Type: publicops.DepParentChild},
+		publicops.DependencyEdge{IssueID: aggregate, DependsOnID: spawner, Type: publicops.DepWaitsFor},
+	); err != nil {
+		t.Fatalf("a sibling aggregator waiting for its spawner: %v", err)
+	}
+}
+
 // RunDependencyEditorRefusesASamePlaneEdgeClosingACrossPlaneCycle is the half
 // of bd-xe27 that RunDependencyEditorRefusesCrossPlaneCycle cannot reach.
 //
