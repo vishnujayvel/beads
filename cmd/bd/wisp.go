@@ -273,6 +273,7 @@ func runWispCreateCore(cmd *cobra.Command, args []string) error {
 	if err := checkRequiredVars(subgraph, vars); err != nil {
 		return handleVarErrorWithHint(err, firstMissingVar(subgraph, vars))
 	}
+	persistedRootUnusedVars(subgraph, nil, vars).print()
 
 	if dryRun {
 		renderWispCreateDryRun(protoID, subgraph, vars, rootOnly)
@@ -1293,12 +1294,12 @@ func renderWispPurgeOutcome(out wispPurgeOutcome, scanCapped, withDeletedIDs boo
 
 func init() {
 	// Wisp command flags (for direct create: bd mol wisp <proto>)
-	wispCmd.Flags().StringArray("var", []string{}, "Variable substitution (key=value); a name the proto cannot consume is an error")
+	wispCmd.Flags().StringArray("var", []string{}, "Variable substitution (key=value); a name the proto cannot consume is an error (a warning if the proto was loaded from the database)")
 	wispCmd.Flags().Bool("dry-run", false, "Preview what would be created")
 	wispCmd.Flags().Bool("root-only", false, "Create only the root issue (no child step issues)")
 
 	// Wisp create command flags (kept for backwards compat: bd mol wisp create <proto>)
-	wispCreateCmd.Flags().StringArray("var", []string{}, "Variable substitution (key=value); a name the proto cannot consume is an error")
+	wispCreateCmd.Flags().StringArray("var", []string{}, "Variable substitution (key=value); a name the proto cannot consume is an error (a warning if the proto was loaded from the database)")
 	wispCreateCmd.Flags().Bool("dry-run", false, "Preview what would be created")
 	wispCreateCmd.Flags().Bool("root-only", false, "Create only the root issue (no child step issues)")
 

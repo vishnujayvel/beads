@@ -6611,13 +6611,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also keeps a name's validity a property of the formula rather than of
   another var's value. Anything left over cannot affect the pour, so it
   is reported: `unknown variables: has_spke (available: has_spike, story)`. A
-  var belonging to an `--attach` proto still passes, as do a proto's
-  documentation handlebars. The refusal applies only where the declared-var set
-  is fully known, which means a proto cooked from a formula: a proto loaded from
+  var a proto's documentation handlebars name still passes. A proto loaded from
   the database (`bd cook --persist` output, and every `--attach` proto) no
-  longer has its `[vars]` declarations, so a declared-but-unreferenced name is
-  indistinguishable from a typo and nothing is refused for that pour rather than
-  risk breaking one that works. Out of scope for now: `bd mol bond --var` and
+  longer has its `[vars]` declarations, but the pour only substitutes into its
+  issues' fields, so a name passes for it when one of those fields uses it: an
+  `--attach` proto no longer switches the refusal off for the whole pour
+  (GH#7080). When the poured proto itself was loaded from the database, the
+  leftover names are not refused; they are reported on stderr as having no
+  effect (silenced by `--quiet`) and the pour goes ahead. Out of scope for now: `bd mol bond --var` and
   `bd mol seed --var` go through `formula.ValidateProvidedVars`, which only
   iterates declared vars, so they still drop an unknown name silently. Also
   fixed alongside: the missing-var hint printed `--var =<value>` when there was

@@ -190,6 +190,7 @@ func runPour(cmd *cobra.Command, args []string) error {
 	if err := checkPourVars(subgraph, attachSubgraphs, vars); err != nil {
 		return handleVarErrorWithHint(err, missingVarHint(subgraph, attachSubgraphs, vars))
 	}
+	persistedRootUnusedVars(subgraph, attachSubgraphs, vars).print()
 
 	if in.dryRun {
 		var previews []pourAttachPreview
@@ -277,62 +278,90 @@ func checkPourVars(subgraph *TemplateSubgraph, attachSubgraphs []*TemplateSubgra
 // {{handlebar}} in a field the pour substitutes (including the assignee,
 // labels, a gate's AwaitID and metadata values), references it from a step
 // condition, or - in a standalone expansion formula - uses it as a {name}
-// placeholder in the template; so documentation handlebars and vars belonging
-// to an --attach proto still pass. What is left over cannot affect the pour, and silently dropping it
-// turns a typo in an optional var into a conditional step that quietly never
-// appears.
+// placeholder in the template. What is left over cannot affect the pour, and
+// silently dropping it turns a typo in an optional var into a conditional step
+// that quietly never appears.
 //
-// The check applies only when the known set is complete - see knownVarsAcross.
-// Where it is not, no name is refused at all: a wrong refusal breaks a pour that
-// works, which is worse than the silent drop this replaces.
+// A root loaded from the database is lenient by choice: nothing is refused,
+// and the caller reports the leftovers with persistedRootUnusedVars instead.
 func checkUnknownVars(subgraph *TemplateSubgraph, attachSubgraphs []*TemplateSubgraph, vars map[string]string) error {
-	known, complete := knownVarsAcross(subgraph, attachSubgraphs)
-	if !complete {
+	unknown, knownNames, cooked := unknownVarsAcross(subgraph, attachSubgraphs, vars)
+	if len(unknown) == 0 || !cooked {
 		return nil
 	}
-
-	var unknown []string
-	for name := range vars {
-		if !known[name] {
-			unknown = append(unknown, name)
-		}
-	}
-	if len(unknown) == 0 {
-		return nil
-	}
-	sort.Strings(unknown)
-
-	knownNames := make([]string, 0, len(known))
-	for name := range known {
-		knownNames = append(knownNames, name)
-	}
-	sort.Strings(knownNames)
-
 	if len(knownNames) == 0 {
 		return fmt.Errorf("unknown variables: %s (this proto takes no variables)", strings.Join(unknown, ", "))
 	}
 	return fmt.Errorf("unknown variables: %s (available: %s)", strings.Join(unknown, ", "), strings.Join(knownNames, ", "))
 }
 
+// unusedVarsNotice lists --var names that have no effect on a pour whose root
+// was loaded from the database. The zero value prints nothing.
+type unusedVarsNotice struct {
+	unknown    []string
+	knownNames []string
+}
+
+// persistedRootUnusedVars returns the notice checkUnknownVars leaves to its
+// caller. It is kept apart from the check so a route that retries the check
+// inside a transaction still warns once.
+func persistedRootUnusedVars(subgraph *TemplateSubgraph, attachSubgraphs []*TemplateSubgraph, vars map[string]string) unusedVarsNotice {
+	unknown, knownNames, cooked := unknownVarsAcross(subgraph, attachSubgraphs, vars)
+	if cooked {
+		return unusedVarsNotice{}
+	}
+	return unusedVarsNotice{unknown: unknown, knownNames: knownNames}
+}
+
+// print writes the notice to stderr, so --json stdout stays clean.
+func (n unusedVarsNotice) print() {
+	if len(n.unknown) == 0 || isQuiet() {
+		return
+	}
+	available := "this proto has no {{placeholders}}"
+	if len(n.knownNames) > 0 {
+		available = "available: " + strings.Join(n.knownNames, ", ")
+	}
+	fmt.Fprintf(os.Stderr, "%s These variables have no effect: %s (%s)\n", ui.RenderWarn("⚠"), strings.Join(n.unknown, ", "), available)
+	fmt.Fprintf(os.Stderr, "  The proto was loaded from the database: its formula's [vars] are gone, and only {{placeholders}} in its issues take values.\n")
+}
+
+// unknownVarsAcross returns the sorted supplied names no participant can
+// consume, the sorted names they can, and whether any participant was cooked.
+func unknownVarsAcross(subgraph *TemplateSubgraph, attachSubgraphs []*TemplateSubgraph, vars map[string]string) (unknown, knownNames []string, cooked bool) {
+	known, cooked := knownVarsAcross(subgraph, attachSubgraphs)
+	for name := range vars {
+		if !known[name] {
+			unknown = append(unknown, name)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil, nil, cooked
+	}
+	sort.Strings(unknown)
+	knownNames = make([]string, 0, len(known))
+	for name := range known {
+		knownNames = append(knownNames, name)
+	}
+	sort.Strings(knownNames)
+	return unknown, knownNames, cooked
+}
+
 // knownVarsAcross returns the variable names the protos being poured can
-// consume, and whether that set is COMPLETE.
+// consume, and whether any participant was cooked from a formula.
 //
-// It is incomplete as soon as one participating proto was loaded from the
-// database instead of cooked from a formula. Persistence keeps the issues but
-// not the formula, so VarDefs is gone and all that survives is the handlebars
-// visible in issue text: a variable the formula declared in [vars] but never
-// wrote into a substituted field is then indistinguishable from a typo, and
-// refusing it would reject a --var the pour does consume. That covers every
-// `bd cook --persist` proto and every --attach proto, which is always DB-loaded.
+// A proto loaded from the database has lost its [vars], but the pour only
+// substitutes into the fields substitutedIssueFields names, so the handlebars
+// left there are all it can consume.
 func knownVarsAcross(subgraph *TemplateSubgraph, attachSubgraphs []*TemplateSubgraph) (map[string]bool, bool) {
 	known := make(map[string]bool)
-	complete := true
+	cooked := false
 	add := func(sg *TemplateSubgraph) {
 		if sg == nil {
 			return
 		}
-		if !sg.DeclaredVarsKnown {
-			complete = false
+		if sg.DeclaredVarsKnown {
+			cooked = true
 		}
 		for name := range sg.VarDefs {
 			known[name] = true
@@ -360,7 +389,7 @@ func knownVarsAcross(subgraph *TemplateSubgraph, attachSubgraphs []*TemplateSubg
 	for _, attachSubgraph := range attachSubgraphs {
 		add(attachSubgraph)
 	}
-	return known, complete
+	return known, cooked
 }
 
 // handleVarErrorWithHint reports a --var error, attaching the "Provide them
@@ -432,7 +461,7 @@ func renderPourResult(result *InstantiateResult, totalAttached, attachCount int)
 
 func init() {
 	// Pour command flags
-	pourCmd.Flags().StringArray("var", []string{}, "Variable substitution (key=value); a name the proto cannot consume is an error")
+	pourCmd.Flags().StringArray("var", []string{}, "Variable substitution (key=value); a name the protos cannot consume is an error (a warning if the poured proto itself was loaded from the database)")
 	pourCmd.Flags().Bool("dry-run", false, "Preview what would be created")
 	pourCmd.Flags().String("assignee", "", "Assign the root issue to this agent/user")
 	pourCmd.Flags().StringSlice("attach", []string{}, "Proto to attach after spawning (repeatable)")

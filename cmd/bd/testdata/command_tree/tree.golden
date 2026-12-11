@@ -5724,7 +5724,7 @@ bd mol pour
   flag --attach type=stringSlice default="[]" usage="Proto to attach after spawning (repeatable)"
   flag --attach-type type=string default="sequential" usage="Bond type for attachments: sequential, parallel, or conditional"
   flag --dry-run type=bool default="false" usage="Preview what would be created"
-  flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the proto cannot consume is an error"
+  flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the protos cannot consume is an error (a warning if the poured proto itself was loaded from the database)"
 
 bd mol progress
   use: "progress [molecule-id]"
@@ -5930,7 +5930,7 @@ bd mol wisp
     |   gc    Garbage collect orphaned wisps
   flag --dry-run type=bool default="false" usage="Preview what would be created"
   flag --root-only type=bool default="false" usage="Create only the root issue (no child step issues)"
-  flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the proto cannot consume is an error"
+  flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the proto cannot consume is an error (a warning if the proto was loaded from the database)"
 
 bd mol wisp create
   use: "create <proto-id>"
@@ -5962,7 +5962,7 @@ bd mol wisp create
     |   bd mol wisp create mol-diagnostics --var target=db  # Diagnostic run
   flag --dry-run type=bool default="false" usage="Preview what would be created"
   flag --root-only type=bool default="false" usage="Create only the root issue (no child step issues)"
-  flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the proto cannot consume is an error"
+  flag --var type=stringArray default="[]" usage="Variable substitution (key=value); a name the proto cannot consume is an error (a warning if the proto was loaded from the database)"
 
 bd mol wisp gc
   use: "gc"
