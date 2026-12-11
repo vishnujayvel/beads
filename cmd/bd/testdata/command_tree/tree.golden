@@ -2182,13 +2182,20 @@ bd diff
     |
     | The refs can be:
     | - Commit hashes (e.g., abc123def)
-    | - Branch names (e.g., main, feature-branch)
-    | - Special refs like HEAD, HEAD~1
+    | - Branch names (e.g., main, feature-branch, origin/main)
+    | - HEAD
+    |
+    | With --merge-base, the diff starts at the merge base of the two refs instead
+    | of <from-ref>, so it lists only what <to-ref> changed since they diverged.
+    | Running it both ways after a pull stops on a conflict shows which issues
+    | each side changed; an issue modified on both sides is a conflict candidate.
     |
     | Examples:
-    |   bd diff main feature-branch   # Compare main to feature branch
-    |   bd diff HEAD~5 HEAD           # Show changes in last 5 commits
-    |   bd diff abc123 def456         # Compare two specific commits
+    |   bd diff main feature-branch                # Compare main to feature branch
+    |   bd diff abc123 def456                      # Compare two specific commits
+    |   bd diff --merge-base HEAD origin/main      # What the remote changed since the clones diverged
+    |   bd diff --merge-base origin/main HEAD      # What this clone changed since then
+  flag --merge-base type=bool default="false" usage="Diff from the merge base of the two refs instead of <from-ref>"
 
 bd doctor
   use: "doctor [path]"

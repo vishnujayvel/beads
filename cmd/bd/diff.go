@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -8,6 +9,8 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/ui"
 )
+
+var diffMergeBase bool
 
 var diffCmd = &cobra.Command{
 	Use:     "diff <from-ref> <to-ref>",
@@ -17,13 +20,19 @@ var diffCmd = &cobra.Command{
 
 The refs can be:
 - Commit hashes (e.g., abc123def)
-- Branch names (e.g., main, feature-branch)
-- Special refs like HEAD, HEAD~1
+- Branch names (e.g., main, feature-branch, origin/main)
+- HEAD
+
+With --merge-base, the diff starts at the merge base of the two refs instead
+of <from-ref>, so it lists only what <to-ref> changed since they diverged.
+Running it both ways after a pull stops on a conflict shows which issues
+each side changed; an issue modified on both sides is a conflict candidate.
 
 Examples:
-  bd diff main feature-branch   # Compare main to feature branch
-  bd diff HEAD~5 HEAD           # Show changes in last 5 commits
-  bd diff abc123 def456         # Compare two specific commits`,
+  bd diff main feature-branch                # Compare main to feature branch
+  bd diff abc123 def456                      # Compare two specific commits
+  bd diff --merge-base HEAD origin/main      # What the remote changed since the clones diverged
+  bd diff --merge-base origin/main HEAD      # What this clone changed since then`,
 	Args:          cobra.ExactArgs(2),
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -41,25 +50,38 @@ Examples:
 		ctx := rootCtx
 		fromRef := args[0]
 		toRef := args[1]
+		fromLabel := fromRef
+
+		if diffMergeBase {
+			base, err := diffMergeBaseOf(ctx, fromRef, toRef)
+			if err != nil {
+				return HandleErrorRespectJSON("failed to find merge base: %v", err)
+			}
+			fromLabel = fmt.Sprintf("%s (merge base of %s and %s)", base, fromRef, toRef)
+			fromRef = base
+		}
 
 		entries, err := store.Diff(ctx, fromRef, toRef)
 		if err != nil {
 			return HandleErrorRespectJSON("failed to get diff: %v", err)
 		}
 
-		if len(entries) == 0 {
-			fmt.Printf("No changes between %s and %s\n", fromRef, toRef)
-			return nil
+		if jsonOutput {
+			if entries == nil {
+				entries = []*storage.DiffEntry{}
+			}
+			return outputJSON(entries)
 		}
 
-		if jsonOutput {
-			return outputJSON(entries)
+		if len(entries) == 0 {
+			fmt.Printf("No changes between %s and %s\n", fromLabel, toRef)
+			return nil
 		}
 
 		// Display diff in human-readable format
 		fmt.Printf("\n%s Changes from %s to %s (%d issues affected)\n\n",
 			ui.RenderAccent("📊"),
-			ui.RenderMuted(fromRef),
+			ui.RenderMuted(fromLabel),
 			ui.RenderMuted(toRef),
 			len(entries))
 
@@ -151,6 +173,16 @@ func joinStrings(strs []string, sep string) string {
 	return result
 }
 
+// diffMergeBaseOf resolves the merge base for bd diff --merge-base.
+func diffMergeBaseOf(ctx context.Context, refA, refB string) (string, error) {
+	mb, ok := storage.UnwrapStore(store).(storage.MergeBaser)
+	if !ok {
+		return "", fmt.Errorf("storage backend %T cannot resolve a merge base", storage.UnwrapStore(store))
+	}
+	return mb.MergeBase(ctx, refA, refB)
+}
+
 func init() {
+	diffCmd.Flags().BoolVar(&diffMergeBase, "merge-base", false, "Diff from the merge base of the two refs instead of <from-ref>")
 	rootCmd.AddCommand(diffCmd)
 }
