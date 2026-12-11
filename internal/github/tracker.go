@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -127,8 +128,8 @@ func (t *Tracker) Init(ctx context.Context, store tracker.Store) error {
 // repository answers with its own ID, and a deleted or inaccessible one with
 // a 404. A 404 for the configured name leaves that name the only one.
 //
-// Any other failure (a 5xx, a dropped connection, a rate limit, a refused
-// token) says nothing about a name, and going on as if it had would narrow
+// Any other failure (a 5xx, a dropped connection, a refused token, a rate
+// limit that outlasts the client's waits and retries) says nothing about a name, and going on as if it had would narrow
 // the scope: beads linked under the repository's other names would count as
 // another repository's, so push and conflict detection would skip them while
 // github.last_sync moved past their local edits and past the remote edits a
@@ -150,30 +151,31 @@ func (t *Tracker) resolveRepositoryNames(ctx context.Context) error {
 	if repo.ID == 0 || t.store == nil {
 		return nil
 	}
-	names, err := t.otherRepositoryNames(ctx)
+	others, err := t.otherRepositories(ctx)
 	if err != nil {
 		return fmt.Errorf("listing local beads to find other names of repository %s/%s: %w", t.client.Owner, t.client.Repo, err)
 	}
-	for _, name := range names {
-		if err := t.resolveOtherName(ctx, name, repo.ID); err != nil {
+	for _, other := range others {
+		if err := t.resolveOtherName(ctx, other, repo.ID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// resolveOtherName asks GitHub which repository name, a lowercase
+// resolveOtherName asks GitHub which repository other.name, a lowercase
 // "owner/repo" that local refs use, belongs to now. The name counts as the
 // repository's when GitHub answers with its ID, id; another repository's ID
 // or a 404 rules it out. Any other failure is returned, with what to do about
 // it: the name may be a former name of the repository, or another repository
 // that refuses the token, and only the user can tell which.
-func (t *Tracker) resolveOtherName(ctx context.Context, name string, id int) error {
+func (t *Tracker) resolveOtherName(ctx context.Context, other linkedRepository, id int) error {
+	name := other.name
 	owner, repo, _ := strings.Cut(name, "/")
-	other, err := t.client.fetchRepositoryNamed(ctx, owner, repo)
+	found, err := t.client.fetchRepositoryNamed(ctx, owner, repo)
 	switch {
 	case err == nil:
-		if other != nil && other.ID == id {
+		if found != nil && found.ID == id {
 			t.formerNames = append(t.formerNames, name)
 		}
 		return nil
@@ -181,47 +183,99 @@ func (t *Tracker) resolveOtherName(ctx context.Context, name string, id int) err
 		return nil
 	}
 	configured := t.client.Owner + "/" + t.client.Repo
-	return fmt.Errorf("looking up repository %s on GitHub, which local beads link to: %w; until GitHub says "+
-		"which repository %s is, this sync cannot tell whether those beads belong to %s, and syncing without "+
-		"them could lose their edits. If the failure is temporary, run the command again. If %s is another "+
-		"repository and GitHub refuses this token for it (a 403), give the token read access to it. If it is a "+
+	access := "give the token read access to it"
+	var authErr *AuthError
+	if errors.As(err, &authErr) && authErr.SSOURL != "" {
+		access = "give the token read access to it, or, if its organization enforces SAML single sign-on, " +
+			"authorize the token at " + authErr.SSOURL
+	}
+	return &nameLookupError{err: err, msg: fmt.Sprintf("looking up repository %s on GitHub, which local beads link to: %s; "+
+		"until GitHub says which repository %s is, this command cannot tell whether those beads belong to %s, "+
+		"and syncing without them could lose their edits. %s (list them with "+
+		"bd list --all --external-contains /%s/issues/). If the failure is temporary, run the command again. "+
+		"If %s is another repository and GitHub refuses this token for it (a 403), %s. If it is a "+
 		"former name of %s, relinking those beads to their issues' current URLs "+
 		"(bd update <id> --external-ref <url>) also ends this lookup",
-		name, err, name, configured, name, configured)
+		name, strings.TrimRight(err.Error(), ". "), name, configured, other.describeBeads(), name, name, access, configured)}
+}
+
+// nameLookupError is a failed lookup of another repository name, with its
+// remedies. Its message carries err's text without a trailing period, so
+// GitHub's sentence does not end in ".;".
+type nameLookupError struct {
+	err error
+	msg string
+}
+
+func (e *nameLookupError) Error() string { return e.msg }
+func (e *nameLookupError) Unwrap() error { return e.err }
+
+// linkedRepository is a repository other than the configured one that local
+// beads link to, with the IDs of those beads, sorted.
+type linkedRepository struct {
+	name    string
+	beadIDs []string
+}
+
+// maxNamedBeads caps how many bead IDs a failed lookup's error names.
+const maxNamedBeads = 3
+
+// describeBeads says how many beads link to the repository and names the
+// first few.
+func (r linkedRepository) describeBeads() string {
+	ids := r.beadIDs
+	more := ""
+	if len(ids) > maxNamedBeads {
+		more = fmt.Sprintf(", and %d more", len(ids)-maxNamedBeads)
+		ids = ids[:maxNamedBeads]
+	}
+	if len(r.beadIDs) == 1 {
+		return fmt.Sprintf("1 bead links to it: %s", ids[0])
+	}
+	return fmt.Sprintf("%d beads link to it: %s%s", len(r.beadIDs), strings.Join(ids, ", "), more)
 }
 
 // repositoryNamePattern matches a lowercase "owner/repo" made of the
 // characters GitHub allows in owner and repository names.
 var repositoryNamePattern = regexp.MustCompile(`^[a-z0-9_.-]+/[a-z0-9_.-]+$`)
 
-// otherRepositoryNames returns, sorted, the lowercase "owner/repo" of each
-// repository other than this one that a local issue's external_ref names on
-// the configured host.
-func (t *Tracker) otherRepositoryNames(ctx context.Context) ([]string, error) {
+// otherRepositories returns, sorted by name, each repository other than this
+// one that a local issue's external_ref names on the configured host, by its
+// lowercase "owner/repo", with the IDs of the issues that name it.
+func (t *Tracker) otherRepositories(ctx context.Context) ([]linkedRepository, error) {
 	issues, err := t.store.SearchIssues(ctx, "", types.IssueFilter{})
 	if err != nil {
 		return nil, err
 	}
 	scope := t.RefScope()
-	seen := make(map[string]bool)
-	var names []string
+	byName := make(map[string]*linkedRepository)
 	for _, issue := range issues {
 		if issue == nil || issue.ExternalRef == nil {
 			continue
 		}
 		name, ok := scope.otherRepository(*issue.ExternalRef)
-		if !ok || seen[name] {
+		if !ok || !validRepositoryName(name) {
 			continue
 		}
-		seen[name] = true
-		owner, repo, _ := strings.Cut(name, "/")
-		if !repositoryNamePattern.MatchString(name) || owner == "." || owner == ".." || repo == "." || repo == ".." {
-			continue
+		if byName[name] == nil {
+			byName[name] = &linkedRepository{name: name}
 		}
-		names = append(names, name)
+		byName[name].beadIDs = append(byName[name].beadIDs, issue.ID)
 	}
-	sort.Strings(names)
-	return names, nil
+	others := make([]linkedRepository, 0, len(byName))
+	for _, other := range byName {
+		sort.Strings(other.beadIDs)
+		others = append(others, *other)
+	}
+	sort.Slice(others, func(i, j int) bool { return others[i].name < others[j].name })
+	return others, nil
+}
+
+// validRepositoryName reports whether name, a lowercase "owner/repo", is one
+// GitHub could serve: allowed characters, and neither part "." or "..".
+func validRepositoryName(name string) bool {
+	owner, repo, _ := strings.Cut(name, "/")
+	return repositoryNamePattern.MatchString(name) && owner != "." && owner != ".." && repo != "." && repo != ".."
 }
 
 func (t *Tracker) Validate() error {

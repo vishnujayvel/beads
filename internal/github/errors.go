@@ -22,6 +22,7 @@ const (
 	headerRateLimitReset     = "X-RateLimit-Reset"
 	headerRateLimitLimit     = "X-RateLimit-Limit"
 	headerRateLimitResource  = "X-RateLimit-Resource"
+	headerGitHubSSO          = "X-GitHub-SSO"
 )
 
 // APIError is a non-retryable GitHub API failure that carries the HTTP status
@@ -51,6 +52,20 @@ type AuthError struct {
 	StatusCode int
 	Message    string
 	URL        string
+	// SSOURL is where the user authorizes the token for an organization that
+	// enforces SAML single sign-on, from a 403's X-GitHub-SSO header.
+	SSOURL string
+}
+
+// ssoAuthorizationURL returns the url= value of an X-GitHub-SSO header
+// ("required; url=https://github.com/orgs/..."), or "" when it has none.
+func ssoAuthorizationURL(h http.Header) string {
+	for _, part := range strings.Split(h.Get(headerGitHubSSO), ";") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(part), "url="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func (e *AuthError) Error() string {

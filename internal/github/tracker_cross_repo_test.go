@@ -193,6 +193,10 @@ type githubAPIStub struct {
 	// fail maps a request path to the HTTP status the stub answers it with,
 	// or to dropConnection.
 	fail map[string]int
+	// failBody and failHeader, when set for a path in fail, replace the
+	// failed answer's body and add to its headers.
+	failBody   map[string]string
+	failHeader map[string]http.Header
 }
 
 // dropConnection, as a githubAPIStub.fail status, fails the request the way
@@ -254,7 +258,14 @@ func (s *githubAPIStub) serve(w http.ResponseWriter, r *http.Request) {
 	s.calls = append(s.calls, r.Method+" "+r.URL.Path)
 	w.Header().Set("Content-Type", "application/json")
 	if status := s.fail[r.URL.Path]; status > 0 {
-		http.Error(w, `{"message":"Server Error"}`, status)
+		for k, v := range s.failHeader[r.URL.Path] {
+			w.Header()[k] = v
+		}
+		body, ok := s.failBody[r.URL.Path]
+		if !ok {
+			body = `{"message":"Server Error"}`
+		}
+		http.Error(w, body, status)
 		return
 	}
 
@@ -1150,6 +1161,75 @@ func TestResolveRepositoryNames_FailedLookups(t *testing.T) {
 		}
 	})
 
+	// The error counts the beads linked under the name, names the first
+	// few, and gives the command that lists them all. The leading slash
+	// keeps the pattern from matching another owner whose name ends in this
+	// one's.
+	t.Run("other name/beads", func(t *testing.T) {
+		_, tr, store := newFailedLookupFixture(t, map[string]int{"/repos/old-owner/repo-b": http.StatusBadGateway})
+		for _, id := range []string{"bd-old4", "bd-old2", "bd-old3", "bd-old5"} {
+			ref := "https://github.com/Old-Owner/repo-b/issues/" + strings.TrimPrefix(id, "bd-old")
+			store.issues[id] = &types.Issue{ID: id, Title: id, Status: types.StatusClosed,
+				IssueType: types.TypeTask, ExternalRef: &ref}
+		}
+
+		err := tr.resolveRepositoryNames(ctx)
+		if err == nil {
+			t.Fatal("resolveRepositoryNames() = nil, want an error")
+		}
+		for _, want := range []string{
+			"5 beads link to it: bd-old1313, bd-old2, bd-old3, and 2 more",
+			"(list them with bd list --all --external-contains /old-owner/repo-b/issues/)",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not say %q", err, want)
+			}
+		}
+	})
+
+	t.Run("other name/one bead", func(t *testing.T) {
+		_, tr, _ := newFailedLookupFixture(t, map[string]int{"/repos/old-owner/repo-b": http.StatusBadGateway})
+
+		err := tr.resolveRepositoryNames(ctx)
+		if want := "1 bead links to it: bd-old1313 (list them"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("resolveRepositoryNames() = %v, want an error saying %q", err, want)
+		}
+	})
+
+	// The lookup runs for push and pull as well as sync, so the error says
+	// "this command". GitHub's messages end in a period, which the error
+	// drops before its "; until", and the error still wraps GitHub's.
+	t.Run("other name/wording", func(t *testing.T) {
+		const path = "/repos/old-owner/repo-b"
+		stub, tr, _ := newFailedLookupFixture(t, map[string]int{path: http.StatusForbidden})
+		stub.failBody = map[string]string{path: `{"message":"Repository access blocked."}`}
+
+		err := tr.resolveRepositoryNames(ctx)
+		var authErr *AuthError
+		if !errors.As(err, &authErr) {
+			t.Fatalf("resolveRepositoryNames() = %v, want it to wrap an *AuthError", err)
+		}
+		if msg := err.Error(); strings.Contains(msg, ".;") || strings.Contains(msg, "this sync") ||
+			!strings.Contains(msg, "this command cannot tell") {
+			t.Errorf("error %q: want no \".;\" and \"this command\", not \"this sync\"", msg)
+		}
+	})
+
+	// A 403 from an organization that enforces SAML single sign-on carries
+	// the URL where the user authorizes the token, and the error gives it.
+	t.Run("other name/SAML", func(t *testing.T) {
+		const path, sso = "/repos/old-owner/repo-b", "https://github.com/orgs/old-owner/sso?authorization_request=abc"
+		stub, tr, _ := newFailedLookupFixture(t, map[string]int{path: http.StatusForbidden})
+		stub.failBody = map[string]string{path: `{"message":"Resource protected by organization SAML enforcement."}`}
+		stub.failHeader = map[string]http.Header{path: {"X-Github-Sso": {"required; url=" + sso}}}
+
+		err := tr.resolveRepositoryNames(ctx)
+		if want := "if its organization enforces SAML single sign-on, authorize the token at " + sso + "."; err == nil ||
+			!strings.Contains(err.Error(), want) {
+			t.Errorf("resolveRepositoryNames() = %v, want an error saying %q", err, want)
+		}
+	})
+
 	t.Run("local scan", func(t *testing.T) {
 		stub, tr, store := newFailedLookupFixture(t, nil)
 		store.searchErr = errors.New("database is closed")
@@ -1207,8 +1287,9 @@ func TestFailedNameLookup_NextSyncStillReportsTheConflict(t *testing.T) {
 					editRemote(crossRepoLocal.Add(24 * time.Hour))
 				}
 
-				if _, err := syncLikeCLI(ctx, tr, store, first.opts); err == nil {
-					t.Errorf("first command: no error, want the failed lookup of old-owner/repo-b")
+				if _, err := syncLikeCLI(ctx, tr, store, first.opts); err == nil ||
+					!strings.Contains(err.Error(), "looking up repository old-owner/repo-b") {
+					t.Errorf("first command: error %v, want the failed lookup of old-owner/repo-b", err)
 				}
 				if got, want := store.meta["github.last_sync"], crossRepoSync.Format(time.RFC3339); got != want {
 					t.Errorf("first command moved github.last_sync to %s, want it left at %s", got, want)
