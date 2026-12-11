@@ -138,6 +138,15 @@ type StrategicMerger interface {
 	MergeWithStrategy(ctx context.Context, branch, strategy string) ([]Conflict, error)
 }
 
+// MergeBaser resolves the merge base of two refs, for `bd diff --merge-base`
+// (#8684). Implemented by the Dolt-backed stores only; callers type-assert
+// after UnwrapStore.
+type MergeBaser interface {
+	// MergeBase returns the commit hash of the best common ancestor of refA
+	// and refB.
+	MergeBase(ctx context.Context, refA, refB string) (string, error)
+}
+
 // StrategicPuller is the optional companion to VersionControl's Pull/
 // PullRemote for `bd dolt pull --strategy` (#4992 part 2): when a pull's
 // merge hits conflicts the auto-resolver (TryAutoResolveMergeConflicts)

@@ -1371,6 +1371,19 @@ func (s *EmbeddedDoltStore) Diff(ctx context.Context, fromRef, toRef string) ([]
 	return result, err
 }
 
+// MergeBase implements storage.MergeBaser.
+func (s *EmbeddedDoltStore) MergeBase(ctx context.Context, refA, refB string) (string, error) {
+	var base string
+	err := s.withConn(ctx, false, func(tx *sql.Tx) error {
+		var err error
+		base, err = issueops.MergeBaseInTx(ctx, tx, refA, refB)
+		return err
+	})
+	return base, err
+}
+
+var _ storage.MergeBaser = (*EmbeddedDoltStore)(nil)
+
 // PreviousExternalRef returns the external_ref value recorded for issueID
 // as of the most recent commit at or before asOf.
 // Implements storage.ExternalRefHistoryQuerier.
