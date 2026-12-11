@@ -138,6 +138,10 @@ func TestEmbeddedUpdateIfGuardsCLI(t *testing.T) {
 	})
 }
 
+// guardNeedsFieldUpdateMessage is the refusal both update routes print for a
+// conditional guard with no field update to ride on.
+const guardNeedsFieldUpdateMessage = "--if-assignee/--if-status/--if-revision require at least one field update (e.g. -a, -s); label and parent edits are not covered by the guard"
+
 // TestEmbeddedUpdateIfGuardsFlagValidation drives the CLI-surface rules that keep the
 // guard contract unambiguous: guards cannot combine with --claim (which is its
 // own compare-and-set), guards require a field update to ride on (label-only
@@ -179,6 +183,43 @@ func TestEmbeddedUpdateIfGuardsFlagValidation(t *testing.T) {
 		out := bdUpdateFail(t, bd, dir, issue.ID, "--if-status", "opne", "--priority", "1")
 		if !strings.Contains(out, "opne") {
 			t.Errorf("expected the invalid status named in the error, got:\n%s", out)
+		}
+	})
+
+	// A guard with nothing to guard is refused, as on the proxied route
+	// (gatherUpdateInput, GH#6165).
+	for _, guard := range [][]string{
+		{"--if-assignee", ""},
+		{"--if-status", "open"},
+		{"--if-revision", "1"},
+	} {
+		t.Run("guard_without_any_update_"+strings.TrimPrefix(guard[0], "--"), func(t *testing.T) {
+			out, code := bdUpdateFailCode(t, bd, dir, append([]string{issue.ID}, guard...)...)
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1\n%s", code, out)
+			}
+			if !strings.Contains(out, guardNeedsFieldUpdateMessage) {
+				t.Errorf("expected %q in the error, got:\n%s", guardNeedsFieldUpdateMessage, out)
+			}
+			if strings.Contains(out, "No updates specified") {
+				t.Errorf("guard without an update still reported a no-op:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("invalid_if_status_without_any_update", func(t *testing.T) {
+		out := bdUpdateFail(t, bd, dir, issue.ID, "--if-status", "opne")
+		if !strings.Contains(out, "opne") {
+			t.Errorf("expected the invalid status named in the error, got:\n%s", out)
+		}
+	})
+
+	// The guard check now runs ahead of the no-op answer; a bare update must
+	// still reach it.
+	t.Run("no_flags_is_still_a_no_op", func(t *testing.T) {
+		out := bdUpdate(t, bd, dir, issue.ID)
+		if !strings.Contains(out, "No updates specified") {
+			t.Errorf("bare update should still report a no-op, got:\n%s", out)
 		}
 	})
 }

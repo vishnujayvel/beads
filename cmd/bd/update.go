@@ -423,19 +423,22 @@ pointless).`,
 		// overwrite and close-policy bypasses (runCommandUpdateMutation).
 		forceFlag, _ := cmd.Flags().GetBool("force")
 
+		// Conditional-update guards (bd-wsqvw, and A8's --if-revision,
+		// beads#4682): validated against the same status set as --status,
+		// mutually exclusive with --claim (which is its own compare-and-set),
+		// and only meaningful with a field update to ride on. Checked before
+		// the no-op answer so a guard with nothing to guard is refused, as the
+		// proxied route refuses it (GH#6165).
+		ifAssignee, ifStatus, ifRevision, err := updateGuardsFromFlags(cmd, claimFlag, updates)
+		if err != nil {
+			return err
+		}
+
 		if len(updates) == 0 && !claimFlag {
 			fmt.Println("No updates specified")
 			return nil
 		}
 
-		// Conditional-update guards (bd-wsqvw, and A8's --if-revision,
-		// beads#4682): validated against the same status set as --status,
-		// mutually exclusive with --claim (which is its own compare-and-set),
-		// and only meaningful with a field update to ride on.
-		ifAssignee, ifStatus, ifRevision, err := updateGuardsFromFlags(cmd, claimFlag, updates)
-		if err != nil {
-			return err
-		}
 		// A8: "one id only" (T4.8) — a single --if-revision token names one
 		// row's version, so applying it to every id in a multi-id batch would
 		// guard only the first write the batch happened to resolve.
