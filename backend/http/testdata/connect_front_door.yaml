@@ -33,15 +33,16 @@
 #                   and the string members of any JSON object they carry match
 #                   `words` (and carry a JSON `code`, when one is given); and it
 #                   writes nothing: not the server's store (its HEAD, its
-#                   working-set status, and, by content, its config table and
-#                   its dolt_ignore'd wisps with their labels, which status
-#                   cannot see; its other dolt_ignore'd tables, such as events,
-#                   leases and the wisps' dependencies and comments, are not
-#                   compared) and not the workspace's .beads. The same argv on an
-#                   embedded oracle exits `embedded_exit` (default 0), so a
-#                   refusal is the backend's and not a broken argv; a case whose
-#                   oracle exit would depend on other cases sets skip_embedded
-#                   and says why in `note`.
+#                   working-set status, its config table and its wisps with
+#                   their labels by content, and the hash of its working root,
+#                   which also sees a write to a dolt_ignore'd table such as
+#                   the wisps' comments and dependencies, events or leases,
+#                   that status cannot) and not the workspace's .beads. The
+#                   same argv on an embedded oracle exits
+#                   `embedded_exit` (default 0), so a refusal is the backend's
+#                   and not a broken argv; a case whose oracle exit would
+#                   depend on other cases sets skip_embedded and says why in
+#                   `note`.
 #   pending-ruling  today's served behavior, pinned while the decision that
 #                   changes it is open (`ruling`): `observed` holds the exit (or
 #                   `listens`: the command serves until stopped), regexps the
