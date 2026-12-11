@@ -2925,13 +2925,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0028, reported on bd 1.0.4, was fixed in v1.0.5 (#4470).
 - A long-lived proxied-server or external-server connection pool, such as
   the one an embedder's unit-of-work provider keeps, now survives its local
-  proxy exiting on idle. Each new connection looks the proxy up again,
-  adopting a live one or starting a replacement, instead of dialing the
-  address chosen when the pool was opened, which a replacement proxy may no
-  longer use; until now every later query failed with `invalid connection`
-  until the process restarted. A connection whose lookup fails reports
-  `uow: rediscover proxy endpoint: <cause>` (#7295; builds on #7998 by
-  @vishnujayvel).
+  proxy exiting on idle or being killed. Each new connection looks the proxy
+  up again, adopting a live one or starting a replacement, instead of
+  dialing the address chosen when the pool was opened, which a replacement
+  proxy may no longer use; until now every later query failed with
+  `invalid connection` until the process restarted. A connection whose
+  lookup fails reports `uow: rediscover proxy endpoint: <cause>` (#7295;
+  builds on #7998 by @vishnujayvel). `bd serve` in a `bd init --server`
+  workspace, which answered 503 `db_unavailable` until it was restarted
+  once its proxy child was killed, recovers the same way (#8145).
 - `bd serve` on a proxied-server workspace now answers a request whose proxy
   lookup fails, such as a cold start that overruns the proxy's 15s start
   deadline, with 503 `db_unavailable` and `Retry-After` instead of 500
