@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,7 +72,8 @@ func TestApplyBatchForwardsEveryLevelOfTheDocumentedBody(t *testing.T) {
 				"labels":["api","wire"],"estimated_minutes":30,"external_ref":"gh-9",
 				"due_at":"2026-01-02T03:04:05Z","defer_until":"2026-01-01T00:00:00Z",
 				"sender":"planner","metadata":{"plan":true},"ephemeral":true,
-				"metadata_refs":{"retry_of":{"key":"root"}}}},
+				"metadata_refs":{"retry_of":{"key":"root"}},
+				"inherit_labels_from":{"id":"bd-7"}}},
 			{"kind":"update","update":{
 				"target":{"key":"root"},
 				"expected_status":"open","expected_assignee":"bob",
@@ -171,6 +173,9 @@ func TestApplyBatchForwardsEveryLevelOfTheDocumentedBody(t *testing.T) {
 	}
 	if ref, ok := create.MetadataRefs["retry_of"]; !ok || ref.Key != "root" {
 		t.Errorf("create.metadata_refs = %v, want the forward/self reference this member alone may carry", create.MetadataRefs)
+	}
+	if ref := create.InheritLabelsFrom; ref == nil || ref.ID != "bd-7" || ref.Key != "" {
+		t.Errorf("create.inherit_labels_from = %+v, want the id ref the caller sent", ref)
 	}
 
 	update := got.Items[1].Update
@@ -513,6 +518,9 @@ func TestApplyBatchRejectsTheShapesTheDocumentRefuses(t *testing.T) {
 		{"null actor", `{"actor":null,"items":[{"kind":"create","create":{"title":"one"}}]}`},
 		{"blank actor", `{"actor":"   ","items":[{"kind":"create","create":{"title":"one"}}]}`},
 		{"missing items", `{"actor":"alice"}`},
+		{"label source names neither", item(`{"kind":"create","create":{"title":"one","inherit_labels_from":{}}}`)},
+		{"label source names both", item(`{"kind":"create","create":{"title":"one","inherit_labels_from":{"key":"a","id":"bd-1"}}}`)},
+		{"label source is not a ref", item(`{"kind":"create","create":{"title":"one","inherit_labels_from":"bd-1"}}`)},
 		{"empty items", `{"actor":"alice","items":[]}`},
 		{"items is not an array", `{"actor":"alice","items":{}}`},
 		{"an item is not an object", `{"actor":"alice","items":[3]}`},
@@ -651,6 +659,12 @@ func TestApplyBatchReportsAForwardKeyReferenceAsAnOrderingMistake(t *testing.T) 
 			err:               &issueops.RefError{Index: 0, Member: "metadata_ref retry_of", Key: "typo"},
 			wantDeclaredLater: false,
 			wantParam:         "items[0].create.metadata_refs",
+		},
+		{
+			name:              "a label source names its own member",
+			err:               &issueops.RefError{Index: 0, Member: "inherit_labels_from", Key: "late", DeclaredLater: true},
+			wantDeclaredLater: true,
+			wantParam:         "items[0].create.inherit_labels_from",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -928,6 +942,12 @@ func TestApplyBatchMapsTheRolesTypedRefusalsOntoTheDocumentedCodes(t *testing.T)
 			wantCode:   "not_found",
 		},
 		{
+			name:       "a label source that names nothing",
+			err:        itemErr(0, issueops.ItemCreate, "child", "", fmt.Errorf("inherit labels from bd-9: %w", storage.ErrNotFound)),
+			wantStatus: http.StatusNotFound,
+			wantCode:   "not_found",
+		},
+		{
 			// The dotted-id hierarchy rule is request validation (it unwraps to
 			// ErrValidation), never the hierarchy CONFLICT's dependency_cycle:
 			// it is decided from the two resolved ids, ahead of every check that
@@ -1084,3 +1104,19 @@ func TestApplyBatchMetadataMembersDecodeAPresentNull(t *testing.T) {
 }
 
 func applyStrPtr(s string) *string { return &s }
+
+// TestApplyBatchNamesAMalformedLabelSource: a malformed inherit_labels_from is
+// a 400 whose param names that member of that item.
+func TestApplyBatchNamesAMalformedLabelSource(t *testing.T) {
+	ts := newApplyBatchServer(t, &roleBatchApplier{})
+	resp := ts.claim(t, batchApplyPath, `{"actor":"alice","items":[
+		{"kind":"create","create":{"title":"one","inherit_labels_from":{"key":"a","id":"bd-1"}}}
+	]}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	body := decodeBody(t, resp)
+	if param, _ := body["param"].(string); !strings.HasPrefix(param, "items[0].create.inherit_labels_from") {
+		t.Errorf("param = %v, want items[0].create.inherit_labels_from", body["param"])
+	}
+}

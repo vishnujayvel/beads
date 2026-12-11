@@ -188,13 +188,14 @@ func planApplyBatchItem(item *issueops.ApplyItem, index int, keyIndex map[string
 	return fmt.Errorf("%w: apply batch item %d has unknown kind %q", issueops.ErrValidation, index, item.Kind)
 }
 
-// planApplyBatchCreate checks a create's metadata refs and records the row it
-// mints as touched.
+// planApplyBatchCreate checks a create's metadata refs and label source, and
+// records the row it mints as touched.
 //
 // A METADATA REF MAY NAME ANY KEY, including this item's own and one declared
 // later. Every id is minted before any splice runs, so the direction cannot
 // matter — see issueops.CreateItem.MetadataRefs. What it may not do is name a
-// key no item declares.
+// key no item declares. InheritLabelsFrom is a target ref and reaches
+// backward only.
 func planApplyBatchCreate(item *issueops.CreateItem, index int, keyIndex map[string]int, touched map[string]bool) error {
 	for metaKey, ref := range item.MetadataRefs {
 		if metaKey == "" {
@@ -208,6 +209,11 @@ func planApplyBatchCreate(item *issueops.CreateItem, index int, keyIndex map[str
 		}
 		if _, ok := keyIndex[ref.Key]; !ok {
 			return &issueops.RefError{Index: index, Member: "metadata_ref " + metaKey, Key: ref.Key}
+		}
+	}
+	if item.InheritLabelsFrom != nil {
+		if err := validateApplyTargetRef(*item.InheritLabelsFrom, index, "inherit_labels_from", keyIndex); err != nil {
+			return err
 		}
 	}
 	if item.Key != "" {

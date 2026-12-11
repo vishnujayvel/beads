@@ -565,6 +565,9 @@ func writeShapes() []writeShape {
 					partial: "W-CreateItem.Issue",
 				},
 				"MetadataRefs": member("metadata_refs"),
+				// Carried at this structural layer; CapBatchApplyInheritLabels
+				// is a separate client-side refusal (refuseUnservedInheritLabels).
+				"InheritLabelsFrom": member("inherit_labels_from"),
 				// The absence of `priority` (wirePriority).
 				"DefaultPriority": absenceOf("priority"),
 			},

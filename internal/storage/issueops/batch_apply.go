@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -257,12 +258,20 @@ func (r *applyBatchRun) applyItem(ctx context.Context, tx *sql.Tx, index int) er
 // role exists to avoid, and the cost is bounded by the request's hundred-item
 // cap. Revisit it with a measurement, not with a copy of ExecuteCreateBatch.
 func (r *applyBatchRun) applyCreate(ctx context.Context, tx *sql.Tx, index int, item *publicops.CreateItem) error {
-	created, tables, err := ExecuteCreate(ctx, tx, publicops.CreateRequest{
+	var labelSourceID string
+	if item.InheritLabelsFrom != nil {
+		id, err := r.resolve(*item.InheritLabelsFrom, index, "inherit_labels_from")
+		if err != nil {
+			return err
+		}
+		labelSourceID = id
+	}
+	created, tables, err := executeCreate(ctx, tx, publicops.CreateRequest{
 		Actor:           r.plan.Actor,
 		Issue:           item.Issue,
 		ForceIDPrefix:   r.plan.ForceIDPrefix,
 		DefaultPriority: item.DefaultPriority,
-	})
+	}, labelSourceID)
 	if err != nil {
 		return &publicops.ItemError{Index: index, Kind: publicops.ItemCreate, Key: item.Key, Err: err}
 	}
@@ -281,6 +290,25 @@ func (r *applyBatchRun) applyCreate(ctx context.Context, tx *sql.Tx, index int, 
 		Issue:      created.Issue,
 	}
 	return nil
+}
+
+// WithInheritedLabels returns issue with each inherited label it lacks
+// appended, keeping its own labels first. The issue is copied, never edited in
+// place: a batch item's issue is the caller's. With nothing to add it returns
+// issue itself.
+func WithInheritedLabels(issue *types.Issue, inherited []string) *types.Issue {
+	var added []string
+	for _, label := range inherited {
+		if !slices.Contains(issue.Labels, label) && !slices.Contains(added, label) {
+			added = append(added, label)
+		}
+	}
+	if len(added) == 0 {
+		return issue
+	}
+	out := *issue
+	out.Labels = append(slices.Clone(issue.Labels), added...)
+	return &out
 }
 
 // applyUpdate patches one row through the same body a single update runs, which

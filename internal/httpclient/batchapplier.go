@@ -88,6 +88,9 @@ func (b *httpBatchApplier) ApplyBatch(ctx context.Context, req issueops.ApplyBat
 	if err := b.refuseUnservedDepAddLineage(ctx, req); err != nil {
 		return issueops.ApplyBatchResult{}, err
 	}
+	if err := b.refuseUnservedInheritLabels(ctx, req); err != nil {
+		return issueops.ApplyBatchResult{}, err
+	}
 
 	body, err := applyBatchBody(req)
 	if err != nil {
@@ -148,6 +151,28 @@ func (b *httpBatchApplier) refuseUnservedDepAddLineage(ctx context.Context, req 
 		return nil
 	}
 	return b.store.unsupportedCapability("BatchApplier.ApplyBatch", wire.CapBatchApplyDepAddLineage)
+}
+
+// refuseUnservedInheritLabels scans the whole plan once, before the dial, for a
+// create item naming InheritLabelsFrom, and refuses it unless the handshake
+// advertises wire.CapBatchApplyInheritLabels. An older server answers the
+// member with an unknown-member 400; refusing here names the capability
+// instead, and never sends a plan whose creates would land without the labels
+// the caller asked them to inherit.
+func (b *httpBatchApplier) refuseUnservedInheritLabels(ctx context.Context, req issueops.ApplyBatchRequest) error {
+	if !slices.ContainsFunc(req.Items, func(item issueops.ApplyItem) bool {
+		return item.Kind == issueops.ItemCreate && item.Create != nil && item.Create.InheritLabelsFrom != nil
+	}) {
+		return nil
+	}
+	snap, err := b.store.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if snap != nil && slices.Contains(snap.Capabilities, wire.CapBatchApplyInheritLabels) {
+		return nil
+	}
+	return b.store.unsupportedCapability("BatchApplier.ApplyBatch", wire.CapBatchApplyInheritLabels)
 }
 
 // requireGateTokens scans the whole plan once, before the dial, for a create
@@ -380,6 +405,15 @@ func applyCreateItemBody(item *issueops.CreateItem, actor string) (*apigen.Apply
 			refs[key] = encoded
 		}
 		out.MetadataRefs = &refs
+	}
+	if item.InheritLabelsFrom != nil {
+		// Sent only to a server advertising issues.batchApply.inheritLabels:
+		// ApplyBatch has already refused the plan before the dial otherwise.
+		encoded, err := applyRefBody(*item.InheritLabelsFrom)
+		if err != nil {
+			return nil, fmt.Errorf("inherit_labels_from: %w", err)
+		}
+		out.InheritLabelsFrom = &encoded
 	}
 	return out, nil
 }
@@ -775,6 +809,8 @@ func applyRefMember(param string) string {
 		return "target"
 	case strings.HasSuffix(param, ".source"):
 		return "source"
+	case strings.HasSuffix(param, ".inherit_labels_from"):
+		return "inherit_labels_from"
 	default:
 		return "metadata_refs"
 	}

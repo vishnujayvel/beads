@@ -245,6 +245,12 @@
     },
     {
       "schema": "ApplyCreateItem",
+      "member": "inherit_labels_from",
+      "type": "object",
+      "required": false
+    },
+    {
+      "schema": "ApplyCreateItem",
       "member": "issue_type",
       "type": "string",
       "required": false

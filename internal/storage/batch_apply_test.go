@@ -256,6 +256,21 @@ func TestPlanApplyBatchResolvesKeysBackwardOnly(t *testing.T) {
 			},
 			"target", 1, false,
 		},
+		{
+			"forward label source",
+			[]issueops.ApplyItem{planApplyInheritingCreate("child", issueops.Ref{Key: "root"}), planApplyCreate("root")},
+			"inherit_labels_from", 0, true,
+		},
+		{
+			"a label source naming its own item's key",
+			[]issueops.ApplyItem{planApplyInheritingCreate("self", issueops.Ref{Key: "self"})},
+			"inherit_labels_from", 0, true,
+		},
+		{
+			"unknown label source",
+			[]issueops.ApplyItem{planApplyInheritingCreate("child", issueops.Ref{Key: "ghost"})},
+			"inherit_labels_from", 0, false,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := PlanApplyBatch(planApplyRequest(test.items...))
@@ -564,5 +579,30 @@ func TestPlanApplyBatchCarriesTheRequestForward(t *testing.T) {
 	}
 	if len(plan.Items) != 1 {
 		t.Fatalf("plan.Items = %d, want 1", len(plan.Items))
+	}
+}
+
+// planApplyInheritingCreate is planApplyCreate whose item copies its labels
+// from source.
+func planApplyInheritingCreate(key string, source issueops.Ref) issueops.ApplyItem {
+	item := planApplyCreate(key)
+	item.Create.InheritLabelsFrom = &source
+	return item
+}
+
+// TestPlanApplyBatchLabelSourceAnswersTheRefRules: a backward key and an id
+// are accepted, and a ref naming both or neither is ErrValidation before
+// anything runs.
+func TestPlanApplyBatchLabelSourceAnswersTheRefRules(t *testing.T) {
+	for _, ok := range []issueops.Ref{{Key: "root"}, {ID: "bd-1"}} {
+		if _, err := PlanApplyBatch(planApplyRequest(planApplyCreate("root"), planApplyInheritingCreate("child", ok))); err != nil {
+			t.Errorf("label source %+v: PlanApplyBatch = %v, want accepted", ok, err)
+		}
+	}
+	for _, bad := range []issueops.Ref{{}, {Key: "root", ID: "bd-1"}} {
+		_, err := PlanApplyBatch(planApplyRequest(planApplyCreate("root"), planApplyInheritingCreate("child", bad)))
+		if !errors.Is(err, issueops.ErrValidation) {
+			t.Errorf("label source %+v: PlanApplyBatch = %v, want ErrValidation", bad, err)
+		}
 	}
 }

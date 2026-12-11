@@ -836,6 +836,7 @@ func TestApplyBatchRebuildsTheItemAndRefRefusals(t *testing.T) {
 			{true, "items[1].close.target", "target"},
 			{false, "items[1].dep_add.source", "source"},
 			{false, "items[1].create.metadata_refs", "metadata_refs"},
+			{true, "items[1].create.inherit_labels_from", "inherit_labels_from"},
 		} {
 			index, key, later := 1, "child", test.later
 			w := &stubWire{errs: []error{&wire.ProblemError{
@@ -1191,6 +1192,56 @@ func TestApplyBatchRefusesUnservedDepAddLineageBeforeDialing(t *testing.T) {
 		}
 		if len(w.calls) == 0 {
 			t.Error("the plan never reached the wire, want a dial: the gate scopes HasSpawner/ThreadID, not the operation")
+		}
+	})
+}
+
+// TestApplyBatchRefusesUnservedInheritLabelsBeforeDialing: a create item
+// naming InheritLabelsFrom against a server that does not advertise
+// CapBatchApplyInheritLabels refuses before the dial with *storage.ErrUnsupported
+// naming the capability, so the plan never lands without the labels it asked
+// to inherit. Against a server that advertises it, the ref is sent as the
+// item's inherit_labels_from member.
+func TestApplyBatchRefusesUnservedInheritLabelsBeforeDialing(t *testing.T) {
+	plan := issueops.ApplyBatchRequest{
+		Actor: "planner",
+		Items: []issueops.ApplyItem{{Kind: issueops.ItemCreate, Create: &issueops.CreateItem{
+			Key: "child", Issue: &issueops.Issue{Title: "child", Priority: 2},
+			InheritLabelsFrom: &issueops.Ref{ID: "bd-1"},
+		}}},
+	}
+
+	t.Run("unserved", func(t *testing.T) {
+		w := &stubWire{}
+		masked := &apigen.ContextResponse{BdVersion: "1.2.3"}
+		_, err := applyRoleWithSnapshot(t, w, masked).ApplyBatch(t.Context(), plan)
+		var unsup *storage.ErrUnsupported
+		if !errors.As(err, &unsup) {
+			t.Fatalf("ApplyBatch error = %v, want *storage.ErrUnsupported", err)
+		}
+		if unsup.Capability != wire.CapBatchApplyInheritLabels {
+			t.Errorf("Capability = %q, want %q", unsup.Capability, wire.CapBatchApplyInheritLabels)
+		}
+		if len(w.calls) != 0 {
+			t.Errorf("dialed %d times, want 0", len(w.calls))
+		}
+	})
+
+	t.Run("served", func(t *testing.T) {
+		w := &stubWire{applied: &apigen.ApplyBatchResponse{
+			Keys:  map[string]string{"child": "bd-2"},
+			Items: []apigen.ApplyItemResult{{Kind: "create", IssueId: "bd-2", Changed: true, Revision: "0"}},
+		}}
+		served := &apigen.ContextResponse{BdVersion: "1.2.3", Capabilities: []string{wire.CapBatchApplyInheritLabels}}
+		if _, err := applyRoleWithSnapshot(t, w, served).ApplyBatch(t.Context(), plan); err != nil {
+			t.Fatalf("ApplyBatch: %v", err)
+		}
+		if len(w.lastApply.Items) != 1 || w.lastApply.Items[0].Create == nil {
+			t.Fatalf("sent body = %+v, want one create item", w.lastApply)
+		}
+		got := w.lastApply.Items[0].Create.InheritLabelsFrom
+		if got == nil || got.Id == nil || *got.Id != "bd-1" || got.Key != nil {
+			t.Errorf("sent inherit_labels_from = %+v, want {id: bd-1}", got)
 		}
 	})
 }

@@ -252,6 +252,7 @@ func TestTheProjectIdentityVocabularyMatchesTheServer(t *testing.T) {
 		httpapi.CapIssuesArrivalSeq, httpapi.CapIssuesDeleteContainmentCascade, httpapi.CapIssuesUpdateForceClaimBlocked, httpapi.CapIssuesUpdateLabelPrefixes,
 		httpapi.CapIssuesUpdateClosedBySession,
 		httpapi.CapDependenciesBlockingIsBlockedColumn,
+		httpapi.CapBatchApplyInheritLabels,
 	}) {
 		t.Errorf("behaviorCapabilities = %v, want the server's project.enforce, issues.batchApplyLarge, issues.list.sort, "+
 			"issues.count.scope, issues.sweep.wispsPlane, issues.sweep.liveDependents, issues.sweep.limit, issues.sweep.retainIds, issues.sweep.retainedTypes, "+

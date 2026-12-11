@@ -231,6 +231,11 @@ func (r *uowApplyRun) applyCreate(ctx context.Context, index int, item *publicop
 	if err != nil {
 		return itemErr(err)
 	}
+	// The label source is read after preparation, so a malformed create is
+	// ErrValidation whatever its source names. Preparation cloned the issue.
+	if prepared.Issue.Labels, err = r.inheritedLabels(ctx, index, item, prepared.Issue); err != nil {
+		return itemErr(err)
+	}
 	// Configured infra types live in the wisp tables, the same routing every
 	// other create path applies. A no-history create keeps its own mode.
 	if !prepared.Issue.Ephemeral && !prepared.Issue.NoHistory && createContext.InfraTypes[string(prepared.Issue.IssueType)] {
@@ -272,6 +277,37 @@ func (r *uowApplyRun) applyCreate(ctx context.Context, index int, item *publicop
 		Issue:      issue,
 	}
 	return nil
+}
+
+// inheritedLabels is issue's labels with the labels of item's
+// InheritLabelsFrom row appended, or issue's own labels when it names no
+// source. A source naming no row is ErrNotFound. A row this request created is
+// already known to be on its plane; any other is looked up.
+func (r *uowApplyRun) inheritedLabels(ctx context.Context, index int, item *publicops.CreateItem, issue *types.Issue) ([]string, error) {
+	if item.InheritLabelsFrom == nil {
+		return issue.Labels, nil
+	}
+	sourceID, err := r.resolve(*item.InheritLabelsFrom, index, "inherit_labels_from")
+	if err != nil {
+		return nil, err
+	}
+	useWisp, mine := r.planes[sourceID]
+	if !mine {
+		if _, useWisp, err = operationIssue(ctx, r.uw, sourceID, false); err != nil {
+			return nil, fmt.Errorf("inherit labels from %s: %w", sourceID, err)
+		}
+	}
+	labels := r.uw.LabelUseCase()
+	var inherited []string
+	if useWisp {
+		inherited, err = labels.GetWispLabels(ctx, sourceID)
+	} else {
+		inherited, err = labels.GetLabels(ctx, sourceID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inherit labels from %s: %w", sourceID, err)
+	}
+	return storageissueops.WithInheritedLabels(issue, inherited).Labels, nil
 }
 
 // loadCreateContext reads the workspace's create vocabulary once per request.

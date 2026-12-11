@@ -317,6 +317,13 @@ const CapSweepRetainedTypes = "issues.sweep.retainedTypes"
 // asked to carry against an older server.
 const CapBatchApplyDepAddLineage = "issues.batchApply.depAddLineage"
 
+// CapBatchApplyInheritLabels is the behavior capability announcing that
+// issues.batchApply's create items accept `inherit_labels_from`, spelled
+// exactly as httpapi's constant of the same name. batchapplier.go reads it
+// before sending the member and refuses locally when it is absent, so a plan
+// that asked for inherited labels never lands without them.
+const CapBatchApplyInheritLabels = "issues.batchApply.inheritLabels"
+
 // CapIssuesUpdateAllowTemplate is the behavior capability announcing that
 // updateIssue enforces the template read-only guard and accepts
 // `allow_template` to stand it down, spelled exactly as httpapi's constant of
@@ -567,6 +574,7 @@ var behaviorCapabilities = []string{
 	CapArrivalSeq, CapDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
 	CapIssuesUpdateClosedBySession,
 	CapBlockingIsBlockedColumn,
+	CapBatchApplyInheritLabels,
 }
 
 // CapabilityFor reports the capability token gating op, and whether op is on

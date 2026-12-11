@@ -189,6 +189,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A batch-apply create item can inherit labels.** `POST
+  /v0/beads/issues:batchApply` create items accept `inherit_labels_from`, a
+  ref (an existing id, or the key of an earlier create item) whose labels the
+  new issue copies at creation, as `parent_id` with
+  `inherit_labels_from_parent` does on a single create. Servers advertise it
+  as `issues.batchApply.inheritLabels`. (#7263)
+
 - **Experimental: BDP, the Beads Protocol, on `bd serve` and `bd connect`.**
   `bd serve --protocol bdp|both` [EXPERIMENTAL] serves BDP 0.2.3 at `/v-bdp`
   (`both` beside `/v0`; the default `--protocol v0` mounts nothing new):

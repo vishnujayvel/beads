@@ -64,6 +64,7 @@ var roleContractCases = []roleContract{
 		RunBatchApplyRefusesADottedChildGatedOnItsOwnParent,
 		RunBatchApplyAppliesTheDefaultPriority,
 		RunBatchApplyCarriesTheGateMembers,
+		RunBatchApplyInheritsLabelsFromARef,
 	),
 
 	roleCases("BatchCloser", "BatchCloser()", oncePerRole,

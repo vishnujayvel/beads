@@ -102,6 +102,20 @@ type CreateItem struct {
 	// A caller reading the event stream sees a create and then an update, not
 	// one create carrying values nothing could have known yet.
 	MetadataRefs map[string]Ref
+	// InheritLabelsFrom, when set, copies the labels the named row carries at
+	// this item's position onto the new issue, on top of Issue.Labels. It is
+	// CreateRequest.InheritLabelsFromParent for a request whose parent is an
+	// ITEM rather than a field: the create does not add the parent edge, which
+	// stays a dep_add item, and it does not mint a child id.
+	//
+	// IT IS A TARGET REF and reaches BACKWARD ONLY, because the labels it reads
+	// must already be written. A row this request created earlier answers with
+	// the labels it was created with, its own inherited ones included, so a
+	// chain of creates each naming the one before inherits transitively.
+	//
+	// The copy is taken once, at creation; a label added to the named row
+	// later in the same request does not follow.
+	InheritLabelsFrom *Ref
 	// DefaultPriority is CreateRequest.DefaultPriority for this item: the item
 	// has no priority, and the create stores DefaultCreatePriority.
 	DefaultPriority bool
@@ -423,8 +437,9 @@ func (e *ItemError) Unwrap() error { return e.Err }
 type RefError struct {
 	// Index is the position of the item holding the bad ref.
 	Index int
-	// Member names WHICH ref of that item it was — "target", "source" or the
-	// metadata key whose ref failed — because an item may hold two.
+	// Member names WHICH ref of that item it was — "target", "source",
+	// "inherit_labels_from" or the metadata key whose ref failed — because an
+	// item may hold two.
 	Member string
 	// Key is the unresolvable key.
 	Key string
@@ -592,8 +607,9 @@ func HasExtendedRetryBudget(ctx context.Context) bool {
 //     metadata member; this composition is the only way to land a metadata
 //     write and a close as one guarded act.
 //   - ApplyGraphPlan is a create item per node (Key, the issue's Labels and
-//     Metadata, Ephemeral, NoHistory, and MetadataRefs for a value only the
-//     plan's own later ids can supply), dep_add items for every edge the plan
+//     Metadata, Ephemeral, NoHistory, MetadataRefs for a value only the
+//     plan's own later ids can supply, and InheritLabelsFrom for a node that
+//     copies its parent's labels), dep_add items for every edge the plan
 //     names — parent-child included, since a parent is a dep_add item of type
 //     parent-child like any other edge — and trailing update items for an
 //     AssignAfterCreate step, which patches a just-created row's Assignee by

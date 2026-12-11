@@ -302,6 +302,14 @@ const CapIssuesSweepRetainedTypes = "issues.sweep.retainedTypes"
 // predate it; it refuses locally before the dial when the token is absent.
 const CapBatchApplyDepAddLineage = "issues.batchApply.depAddLineage"
 
+// CapBatchApplyInheritLabels is the behavior capability that advertises
+// ApplyCreateItem's `inherit_labels_from` member (batch_apply.go): a ref whose
+// labels the new issue copies at creation. It names a member of an EXISTING
+// operation, as CapBatchApplyDepAddLineage does. An older server answers the
+// member with `400 invalid_argument`/`unknown_parameter`; the client checks
+// this token and refuses locally before the dial when it is absent.
+const CapBatchApplyInheritLabels = "issues.batchApply.inheritLabels"
+
 // CapIssuesUpdateAllowTemplate is the behavior capability that advertises
 // two things together: updateIssue enforces the role's template read-only
 // refusal, and UpdateIssueRequest's `allow_template` member (update.go) stands
@@ -1254,6 +1262,7 @@ var behaviorCapabilities = []string{
 	CapIssuesArrivalSeq, CapIssuesDeleteContainmentCascade, CapIssuesUpdateForceClaimBlocked, CapIssuesUpdateLabelPrefixes,
 	CapIssuesUpdateClosedBySession,
 	CapDependenciesBlockingIsBlockedColumn,
+	CapBatchApplyInheritLabels,
 }
 
 // Capabilities lists what this build advertises in ContextResponse.capabilities:

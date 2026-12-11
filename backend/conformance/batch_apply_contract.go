@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -2814,4 +2815,126 @@ func RunBatchApplyAppliesTheDefaultPriority(t *testing.T, ctx context.Context, f
 		t.Fatalf("DefaultPriority with priority 3: err = %v, want ErrValidation", err)
 	}
 	assertBatchApplyRowCount(t, ctx, fixture, "issues", conflict, 0)
+}
+
+// RunBatchApplyInheritsLabelsFromARef pins CreateItem.InheritLabelsFrom: a
+// create item copies the labels of the row its ref names, on top of its own
+// and without duplicates, from an existing durable row, an existing wisp, or a
+// row an EARLIER item created (whose own inherited labels then follow, so a
+// chain inherits transitively). An item without the member inherits nothing,
+// and the member adds no edge. A key declared LATER is a *RefError with
+// DeclaredLater, and an id naming no row is ErrNotFound; both write nothing. A
+// malformed create is ErrValidation whatever its label source names.
+func RunBatchApplyInheritsLabelsFromARef(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
+	t.Helper()
+	parent := fixture.IssuePrefix + "-inherit-parent"
+	seed := batchApplyIssue(parent, "labeled parent")
+	seed.Labels = []string{"keep", "pin:a"}
+	if err := fixture.CreateIssue(ctx, seed, "seed"); err != nil {
+		t.Fatalf("seed %s: %v", parent, err)
+	}
+	wispParent := fixture.IssuePrefix + "-inherit-wisp"
+	wispSeed := batchApplyIssue(wispParent, "labeled wisp")
+	wispSeed.Ephemeral = true
+	wispSeed.Labels = []string{"wisp:yes"}
+	if err := fixture.CreateWisp(ctx, wispSeed, "seed"); err != nil {
+		t.Fatalf("seed %s: %v", wispParent, err)
+	}
+
+	root := batchApplyMintedIssue("root")
+	root.Labels = []string{"pin:a", "own"}
+	step := batchApplyMintedIssue("step")
+	fromWisp := batchApplyMintedIssue("from wisp")
+	plain := batchApplyMintedIssue("plain")
+	request := publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "root", Issue: root, InheritLabelsFrom: &publicops.Ref{ID: parent}}},
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "step", Issue: step, InheritLabelsFrom: &publicops.Ref{Key: "root"}}},
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "wisp", Issue: fromWisp, InheritLabelsFrom: &publicops.Ref{ID: wispParent}}},
+			batchApplyCreate("plain", plain),
+		},
+	}
+	result := batchApplyMust(t, ctx, fixture, request)
+	if len(root.Labels) != 2 || len(step.Labels) != 0 {
+		t.Errorf("the caller's issues were edited: root.Labels = %v, step.Labels = %v", root.Labels, step.Labels)
+	}
+	for key, want := range map[string][]string{
+		"root":  {"keep", "own", "pin:a"},
+		"step":  {"keep", "own", "pin:a"},
+		"wisp":  {"wisp:yes"},
+		"plain": nil,
+	} {
+		id := result.Keys[key]
+		if id == "" {
+			t.Fatalf("key %q bound no id: %v", key, result.Keys)
+		}
+		if got := batchApplyStoredLabels(t, ctx, fixture, id); !slices.Equal(got, want) {
+			t.Errorf("stored labels of %s (%s) = %v, want %v", key, id, got, want)
+		}
+		assertBatchApplyEdgeCount(t, ctx, fixture, id, parent, 0)
+	}
+
+	later := batchApplyMintedIssue("later child")
+	_, err := fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{Key: "child", Issue: later, InheritLabelsFrom: &publicops.Ref{Key: "parent"}}},
+			batchApplyCreate("parent", batchApplyMintedIssue("later parent")),
+		},
+	})
+	var refErr *publicops.RefError
+	if !errors.As(err, &refErr) || !refErr.DeclaredLater {
+		t.Fatalf("inherit_labels_from naming a key declared later: error = %v, want *RefError with DeclaredLater", err)
+	}
+
+	missing := fixture.IssuePrefix + "-inherit-orphan"
+	_, err = fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor:         "apply-writer",
+		ForceIDPrefix: true,
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{
+				Key: "orphan", Issue: batchApplyIssue(missing, "orphan"),
+				InheritLabelsFrom: &publicops.Ref{ID: fixture.IssuePrefix + "-inherit-nobody"},
+			}},
+		},
+	})
+	if !errors.Is(err, publicops.ErrNotFound) {
+		t.Fatalf("inherit_labels_from naming no row: error = %v, want ErrNotFound", err)
+	}
+	assertBatchApplyRowCount(t, ctx, fixture, "issues", missing, 0)
+
+	malformed := batchApplyMintedIssue("malformed")
+	malformed.Status = "no-such-status"
+	_, err = fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			{Kind: publicops.ItemCreate, Create: &publicops.CreateItem{
+				Key: "malformed", Issue: malformed,
+				InheritLabelsFrom: &publicops.Ref{ID: fixture.IssuePrefix + "-inherit-nobody"},
+			}},
+		},
+	})
+	if !errors.Is(err, publicops.ErrValidation) {
+		t.Fatalf("a malformed create naming a missing label source: error = %v, want ErrValidation first", err)
+	}
+}
+
+// batchApplyStoredLabels reads one row's labels off both label tables, sorted.
+// A label table holds one row per label, so the set is read label by label
+// against the closed vocabulary the inheritance case uses.
+func batchApplyStoredLabels(t *testing.T, ctx context.Context, fixture BatchApplyFixture, id string) []string {
+	t.Helper()
+	var labels []string
+	for _, label := range []string{"keep", "own", "pin:a", "wisp:yes"} {
+		n := batchApplyCount(t, ctx, fixture, "SELECT COUNT(*) FROM labels WHERE issue_id = ? AND label = ?", []any{id, label})
+		n += batchApplyCount(t, ctx, fixture, "SELECT COUNT(*) FROM wisp_labels WHERE issue_id = ? AND label = ?", []any{id, label})
+		if n > 1 {
+			t.Errorf("label %q stored %d times on %s", label, n, id)
+		}
+		if n > 0 {
+			labels = append(labels, label)
+		}
+	}
+	return labels
 }

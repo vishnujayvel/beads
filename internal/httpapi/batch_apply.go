@@ -86,7 +86,7 @@ var (
 	applyCreateItemMembers   = []string{
 		"acceptance_criteria", "assignee", "await_id", "await_type", "defer_until", "description", "design",
 		"due_at", "ephemeral", "estimated_minutes", "external_ref", "id",
-		"issue_type", "key", "labels", "metadata", "metadata_refs", "no_history",
+		"inherit_labels_from", "issue_type", "key", "labels", "metadata", "metadata_refs", "no_history",
 		"notes", "owner", "priority", "sender", "status", "timeout", "title", "waiters",
 	}
 	applyUpdateItemMembers = []string{
@@ -436,6 +436,13 @@ func applyCreateItem(prefix string, encoded json.RawMessage, raw map[string]json
 		return nil, res
 	}
 	item.MetadataRefs = refs
+	if encodedRef, present := raw["inherit_labels_from"]; present {
+		ref, res := applyRef(prefix+"inherit_labels_from", encodedRef)
+		if res != nil {
+			return nil, res
+		}
+		item.InheritLabelsFrom = &ref
+	}
 	return item, nil
 }
 
@@ -1098,9 +1105,10 @@ func (s *Server) failApplyBatch(w http.ResponseWriter, r *http.Request, request 
 		errors.Is(err, issueops.ErrAssigneeMismatch):
 		s.fail(w, r, applyPreconditionResult(request, itemErr, err, at))
 
-	// A target an update or a close NAMED is a resource this request failed to
-	// address, which is POST /v0/beads/issues:delete's 404 rather than the edge
-	// refusal's 400 above.
+	// A target an update or a close NAMED, or a create's inherit_labels_from
+	// id, is a resource this request failed to address, which is
+	// POST /v0/beads/issues:delete's 404 rather than the edge refusal's 400
+	// above.
 	case errors.Is(err, storage.ErrNotFound):
 		s.fail(w, r, at(NotFound(), ""))
 
@@ -1201,18 +1209,19 @@ func applyKindAt(request issueops.ApplyBatchRequest, index int) string {
 
 // applyRefParam spells `param` for an unresolvable ref.
 //
-// RefError.Member is DIAGNOSTIC PROSE — "target", "source", or "metadata_ref
-// <key>" — rather than a vocabulary, so it is mapped onto the document's own
-// member names rather than published. Anything that is not one of the two
-// addressing refs is a metadata ref, and the whole member is named because the
-// key inside it came from the caller's own object.
+// RefError.Member is DIAGNOSTIC PROSE — "target", "source",
+// "inherit_labels_from", or "metadata_ref <key>" — rather than a vocabulary, so
+// it is mapped onto the document's own member names rather than published.
+// Anything that is not one of the three addressing refs is a metadata ref, and
+// the whole member is named because the key inside it came from the caller's
+// own object.
 func applyRefParam(request issueops.ApplyBatchRequest, refErr *issueops.RefError) string {
 	kind := applyKindAt(request, refErr.Index)
 	if kind == "" {
 		return applyItemParam(refErr.Index, "")
 	}
 	member := "metadata_refs"
-	if refErr.Member == "target" || refErr.Member == "source" {
+	if refErr.Member == "target" || refErr.Member == "source" || refErr.Member == "inherit_labels_from" {
 		member = refErr.Member
 	}
 	return applyItemParam(refErr.Index, kind+"."+member)

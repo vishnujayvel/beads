@@ -282,6 +282,12 @@ func TestServedBatchApplyCarriesTheGateMembers(t *testing.T) {
 	conformance.RunBatchApplyCarriesTheGateMembers(t, t.Context(), newServedBatchApplyFixture(t, "hbagate"))
 }
 
+// TestServedBatchApplyInheritsLabelsFromARef runs the inheritance case over
+// the wire: the served Config advertises issues.batchApply.inheritLabels.
+func TestServedBatchApplyInheritsLabelsFromARef(t *testing.T) {
+	conformance.RunBatchApplyInheritsLabelsFromARef(t, t.Context(), newServedBatchApplyFixture(t, "hbainh"))
+}
+
 // TestServedBatchApplyStampsSpawnerIDOnlyWhenNamed wires the dep_add
 // HasSpawner/ThreadID lineage conformance case onto the http leg (S5): a
 // served default Config always advertises CapBatchApplyDepAddLineage (it is

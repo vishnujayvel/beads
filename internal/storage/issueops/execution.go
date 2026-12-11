@@ -35,6 +35,14 @@ func HistoryEntry(provenance, fallback string) string {
 
 // ExecuteCreate applies a guarded create in tx and reports durable tables changed.
 func ExecuteCreate(ctx context.Context, tx *sql.Tx, request publicops.CreateRequest) (publicops.CreateResult, ChangedTables, error) {
+	return executeCreate(ctx, tx, request, "")
+}
+
+// executeCreate is ExecuteCreate that also copies labelSourceID's labels onto
+// the issue (a batch-apply CreateItem.InheritLabelsFrom), read after the
+// request is validated so a malformed create is ErrValidation whatever its
+// source names. A source naming no row is ErrNotFound.
+func executeCreate(ctx context.Context, tx *sql.Tx, request publicops.CreateRequest, labelSourceID string) (publicops.CreateResult, ChangedTables, error) {
 	attempt := CloneCreateRequest(request)
 	if err := ValidatePublicCreateRequest(attempt); err != nil {
 		return publicops.CreateResult{}, nil, err
@@ -65,6 +73,13 @@ func ExecuteCreate(ctx context.Context, tx *sql.Tx, request publicops.CreateRequ
 	// this line). NoHistory keeps its own retention mode, same as above.
 	if !issue.Ephemeral && !issue.NoHistory && issue.WispType != "" {
 		issue.Ephemeral = true
+	}
+	if labelSourceID != "" {
+		source, err := GetIssueInTx(ctx, tx, labelSourceID)
+		if err != nil {
+			return publicops.CreateResult{}, nil, fmt.Errorf("inherit labels from %s: %w", labelSourceID, err)
+		}
+		issue.Labels = WithInheritedLabels(issue, source.Labels).Labels
 	}
 	if attempt.InheritLabelsFromParent && attempt.ParentID != "" {
 		labels, err := GetLabelsInTx(ctx, tx, "", attempt.ParentID)

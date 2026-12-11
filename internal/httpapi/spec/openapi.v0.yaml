@@ -5128,7 +5128,8 @@ paths:
 
 
         A KEY REACHES BACKWARD ONLY. A ref used to ADDRESS a row — an update's
-        or a close's `target`, either endpoint of an edge — may name a key only
+        or a close's `target`, either endpoint of an edge, a create's
+        `inherit_labels_from` — may name a key only
         if the create item declaring it appears EARLIER in `items`. That is
         forced by what the items do rather than chosen: an update has to see the
         row it patches. A key declared LATER is a `400` carrying
@@ -5302,8 +5303,9 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           description: >-
-            A `target` of an `update` or a `close` named no stored row, and
-            nothing was written.
+            A `target` of an `update` or a `close`, or a create's
+            `inherit_labels_from` id, named no stored row, and nothing was
+            written.
 
 
             It is a `404` rather than a `400` on `POST /v0/beads/issues:delete`'s
@@ -9313,6 +9315,10 @@ components:
             `dep_add` item on `POST /v0/beads/issues:batchApply` accepts
             `has_spawner` and `thread_id` (see `ApplyDepAddItem`) rather than
             a `400` naming the member unknown, and
+            `issues.batchApply.inheritLabels`, which announces that a
+            `create` item on `POST /v0/beads/issues:batchApply` accepts
+            `inherit_labels_from` (see `ApplyCreateItem`) rather than a `400`
+            naming the member unknown, and
             `issues.update.allowTemplate`, which announces that
             `PATCH /v0/beads/issues/{id}` accepts `allow_template` (see
             `UpdateIssueRequest`) rather than a `400` naming the member
@@ -11482,7 +11488,8 @@ components:
 
 
         A KEY REACHES BACKWARD ONLY where the ref ADDRESSES a row — an
-        `update.target`, a `close.target`, either endpoint of a `dep_add`. The
+        `update.target`, a `close.target`, either endpoint of a `dep_add`, a
+        `create.inherit_labels_from`. The
         one exception is `create.metadata_refs`, whose values may reach forward
         or name their own item's key; the operation's description says why.
       properties:
@@ -11528,6 +11535,18 @@ components:
         OBJECT where it is present at all. It is stored as sent; the resolved
         ids `metadata_refs` splices are written over its top-level keys after
         every id in the request exists.
+
+
+        `inherit_labels_from` copies the labels the row it names carries at
+        this item's position onto the new issue, on top of `labels` — what
+        `parent_id` with `inherit_labels_from_parent` does on a single create,
+        for a plan whose parent edge is a `dep_add` item. It adds no edge and
+        mints no child id. It ADDRESSES a row, so a key reaches BACKWARD only;
+        a row an earlier item created answers with the labels it was created
+        with, inherited ones included. An id naming no row is a `404`. It
+        requires `issues.batchApply.inheritLabels`: a client naming it on a
+        server that has not advertised the token refuses locally before the
+        dial.
       properties:
         key:
           type: string
@@ -11714,6 +11733,8 @@ components:
 
             The splice is applied AFTER the row is created, so a consumer of the
             event stream sees a create and then an update on the spliced row.
+        inherit_labels_from:
+          $ref: '#/components/schemas/Ref'
 
     ApplyUpdateItem:
       type: object
@@ -13889,8 +13910,9 @@ components:
 
 
         The issue members mirror `ApplyCreateItem` exactly, minus that schema's
-        two plan-only members (`key` and `metadata_refs`, which name items of a
-        request this operation has only one of). What this adds is the edge
+        three plan-only members (`key`, `metadata_refs` and
+        `inherit_labels_from`, which name items of a request this operation
+        has only one of). What this adds is the edge
         vocabulary that operation moves into `dep_add` items: `parent_id`,
         `inherit_labels_from_parent`, `dependencies` and `waits_for`.
       properties:
