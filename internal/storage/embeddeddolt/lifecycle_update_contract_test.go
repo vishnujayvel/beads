@@ -37,6 +37,9 @@ func TestLifecycleUpdateContract(t *testing.T) {
 	t.Run("ClearsTheNullableMembers", func(t *testing.T) {
 		conformance.RunLifecycleUpdateClearsTheNullableMembers(t, ctx, fixture)
 	})
+	t.Run("KeepsThePinnedFlagWithTheStatus", func(t *testing.T) {
+		conformance.RunLifecycleUpdateKeepsThePinnedFlagWithTheStatus(t, ctx, fixture)
+	})
 	t.Run("ReplacesTheLabelSet", func(t *testing.T) {
 		conformance.RunLifecycleUpdateReplacesTheLabelSet(t, ctx, fixture)
 	})

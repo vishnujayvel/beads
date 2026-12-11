@@ -536,6 +536,7 @@ var roleContractCases = []roleContract{
 		RunLifecycleUpdateReportsNoChangeForASameValuePatch,
 		RunLifecycleUpdateAppendsNotesWithoutReplacingThem,
 		RunLifecycleUpdateClearsTheNullableMembers,
+		RunLifecycleUpdateKeepsThePinnedFlagWithTheStatus,
 		RunLifecycleUpdateReplacesTheLabelSet,
 		RunLifecycleUpdateRemovesLabelsByPrefix,
 		RunLifecycleUpdateResolvesBothPlanesUnlessRestricted,

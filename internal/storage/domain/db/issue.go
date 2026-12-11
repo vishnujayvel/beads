@@ -340,12 +340,13 @@ func (r *issueSQLRepositoryImpl) Update(ctx context.Context, id string, updates 
 	setClauses = append(setClauses, "updated_at = ?")
 	args = append(args, time.Now().UTC())
 
-	// Lifecycle parity with issueops.updateIssueInTx: auto-manage closed_at and
-	// started_at from the status transition unless the caller set them
-	// explicitly.
+	// Lifecycle parity with issueops.updateIssueInTx: auto-manage closed_at,
+	// started_at and the pinned flag from the status transition unless the
+	// caller set them explicitly.
 	if statusChanging {
 		setClauses, args = issueops.ManageClosedAt(oldIssue, updates, setClauses, args)
 		setClauses, args = issueops.ManageStartedAt(oldIssue, updates, setClauses, args)
+		setClauses, args = issueops.ManagePinnedFlag(oldIssue, updates, setClauses, args)
 	}
 	clearLease := issueops.ManageLeaseOnUpdate(oldIssue, updates)
 

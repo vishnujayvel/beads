@@ -483,6 +483,10 @@ func TestServedLifecycleUpdateClearsTheNullableMembers(t *testing.T) {
 	conformance.RunLifecycleUpdateClearsTheNullableMembers(t, t.Context(), newServedUpdateFixture(t, "hluc"))
 }
 
+func TestServedLifecycleUpdateKeepsThePinnedFlagWithTheStatus(t *testing.T) {
+	conformance.RunLifecycleUpdateKeepsThePinnedFlagWithTheStatus(t, t.Context(), newServedUpdateFixture(t, "hlpf"))
+}
+
 func TestServedLifecycleUpdateReplacesTheLabelSet(t *testing.T) {
 	conformance.RunLifecycleUpdateReplacesTheLabelSet(t, t.Context(), newServedUpdateFixture(t, "hlul"))
 }

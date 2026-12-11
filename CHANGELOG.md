@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd update --status pinned` sets the pinned flag, so `bd list --pinned`
+  and `bd query 'pinned=true'` find the bead.** Those filters read the flag,
+  and the status change only ever cleared it (on the way out of `pinned`), so
+  a bead pinned this way was missing from `--pinned` and still listed by
+  `--all --no-pinned`. A status change now moves the flag both ways unless
+  the same update sets the flag itself, on the direct and the proxied
+  routes. A bead already pinned only by its status keeps a clear flag until
+  it is pinned again (#5884).
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

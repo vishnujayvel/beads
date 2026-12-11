@@ -222,6 +222,7 @@ go_test(
         "update_closed_fields_test.go",
         "update_force_close_policy_test.go",
         "update_mergeops_test.go",
+        "update_pinned_flag_test.go",
         "update_test.go",
         "update_validation_test.go",
         "version_completeness_test.go",

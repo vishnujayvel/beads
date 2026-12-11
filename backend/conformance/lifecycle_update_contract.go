@@ -542,6 +542,49 @@ func RunLifecycleUpdateClearsTheNullableMembers(t *testing.T, ctx context.Contex
 	assertLifecycleUpdateRowUnchanged(t, ctx, fixture, id, "after the re-clear", after)
 }
 
+// RunLifecycleUpdateKeepsThePinnedFlagWithTheStatus pins that a status patch
+// moves the pinned flag with it: into status pinned sets the flag, out of it
+// clears the flag (GH#5884). The flag is what the Reader's PinnedFlag and
+// NoPinnedFlag answer, so without the set half a bead pinned by `bd update
+// --status pinned` is invisible to `bd list --pinned`.
+//
+// Both legs check the update result and the stored row: a body that wrote the
+// column but hydrated the result from the patch, or the reverse, fails one.
+func RunLifecycleUpdateKeepsThePinnedFlagWithTheStatus(t *testing.T, ctx context.Context, fixture LifecycleUpdateFixture) {
+	t.Helper()
+
+	id := fixture.IssuePrefix + "-lup-pin"
+	seedLifecycleUpdateIssue(t, ctx, fixture, lifecycleUpdateIssue(id))
+	if before := lifecycleUpdateRow(t, ctx, fixture, id); before.Pinned {
+		t.Fatalf("seeded %s with the pinned flag set, want it clear", id)
+	}
+
+	setStatus := func(status types.Status) publicops.UpdateRequest {
+		return publicops.UpdateRequest{Actor: "writer", IssueID: id, Patch: publicops.IssuePatch{
+			Status: publicops.Field[publicops.Status]{Set: true, Value: status},
+		}}
+	}
+	for _, step := range []struct {
+		status     types.Status
+		wantPinned bool
+	}{
+		{types.StatusPinned, true},
+		{types.StatusOpen, false},
+	} {
+		result, err := fixture.Lifecycle.Update(ctx, setStatus(step.status))
+		if err != nil {
+			t.Fatalf("update %s to status %s: %v", id, step.status, err)
+		}
+		if result.Issue == nil || result.Issue.Pinned != step.wantPinned {
+			t.Errorf("update %s to status %s: result pinned flag = %v, want %v", id, step.status, result.Issue != nil && result.Issue.Pinned, step.wantPinned)
+		}
+		row := lifecycleUpdateRow(t, ctx, fixture, id)
+		if row.Status != step.status || row.Pinned != step.wantPinned {
+			t.Errorf("stored %s after status %s: {status %s, pinned %v}, want {status %s, pinned %v}", id, step.status, row.Status, row.Pinned, step.status, step.wantPinned)
+		}
+	}
+}
+
 // RunLifecycleUpdateReplacesTheLabelSet pins LabelPatch.Replace, which "supplies
 // the starting complete label set when Set is true" (issueops/issueops.go:78-79),
 // at the role seam and on its own.

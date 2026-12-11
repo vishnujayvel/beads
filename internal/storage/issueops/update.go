@@ -186,6 +186,35 @@ func ManageStartedAt(oldIssue *types.Issue, updates map[string]interface{}, setC
 	return setClauses, args
 }
 
+// ManagePinnedFlag keeps the pinned flag in step with a status transition
+// unless the caller set the flag explicitly: a transition into status pinned
+// sets it and a transition out of status pinned clears it, so `bd list
+// --pinned` (which reads the flag) sees a bead pinned with `bd update --status
+// pinned` (GH#5884). A row that already agrees gets no extra SET clause.
+func ManagePinnedFlag(oldIssue *types.Issue, updates map[string]interface{}, setClauses []string, args []interface{}) ([]string, []interface{}) {
+	if _, explicit := updates["pinned"]; explicit {
+		return setClauses, args
+	}
+	statusVal, hasStatus := updates["status"]
+	if !hasStatus {
+		return setClauses, args
+	}
+	var newStatus string
+	switch v := statusVal.(type) {
+	case string:
+		newStatus = v
+	case types.Status:
+		newStatus = string(v)
+	default:
+		return setClauses, args
+	}
+	want := newStatus == string(types.StatusPinned)
+	if oldIssue.Pinned == want {
+		return setClauses, args
+	}
+	return append(setClauses, "`pinned` = ?"), append(args, want)
+}
+
 // ManageLeaseOnUpdate keeps lease ownership coherent when generic updates alter
 // status or assignee. Leases are armed ONLY by the lease-aware verbs — claim
 // (ClaimIssueInTx, bd update --claim, bd ready --claim) and heartbeat — never by
@@ -461,22 +490,8 @@ func updateIssueInTx(ctx context.Context, tx DBTX, id string, updates map[string
 		}
 	}
 
-	// Auto-clear pinned column when status transitions away from "pinned".
-	if rawStatus, ok := updates["status"]; ok {
-		var statusStr string
-		switch v := rawStatus.(type) {
-		case string:
-			statusStr = v
-		case types.Status:
-			statusStr = string(v)
-		}
-		if oldIssue.Pinned && statusStr != string(types.StatusPinned) {
-			if _, alreadySet := updates["pinned"]; !alreadySet {
-				setClauses = append(setClauses, "`pinned` = ?")
-				args = append(args, false)
-			}
-		}
-	}
+	// Keep the pinned flag in step with the status (GH#5884).
+	setClauses, args = ManagePinnedFlag(oldIssue, updates, setClauses, args)
 
 	// Auto-manage closed_at (set on close, clear on reopen).
 	setClauses, args = ManageClosedAt(oldIssue, updates, setClauses, args)
