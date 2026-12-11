@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
@@ -35,10 +36,11 @@ func TestClass(t *testing.T) {
 		{"not found", fmt.Errorf("issue %s: %w", marker, beadserrors.ErrNotFound), "not_found"},
 		{"not initialized", beadserrors.ErrNotInitialized, "not_initialized"},
 		{"unsupported", fmt.Errorf("x: %w", &beadserrors.ErrUnsupported{Op: marker, Backend: "b"}), "unsupported"},
-		{"custom type at the root", fmt.Errorf("batch: %w", &quotingError{marker}), "*spanerr.quotingError"},
-		{"path error names its errno type, not the path", fmt.Errorf("open: %w", pathErr), "syscall.Errno"},
+		{"custom type at the root", fmt.Errorf("batch: %w", &quotingError{marker}), "*github.com/steveyegge/beads/internal/telemetry/spanerr.quotingError"},
+		{"missing file", fmt.Errorf("open: %w", pathErr), "not_exist"},
+		{"permission", fmt.Errorf("open %s: %w", marker, fs.ErrPermission), "permission_denied"},
 		{"plain message", errors.New(marker), "*errors.errorString"},
-		{"joined takes the first branch", errors.Join(&quotingError{marker}, errors.New(marker)), "*spanerr.quotingError"},
+		{"joined takes the first branch", errors.Join(&quotingError{marker}, errors.New(marker)), "*github.com/steveyegge/beads/internal/telemetry/spanerr.quotingError"},
 		{"wrap of nil unwrap stops", fmt.Errorf("no verb %s", marker), "*errors.errorString"},
 	}
 	for _, tc := range cases {
@@ -51,6 +53,21 @@ func TestClass(t *testing.T) {
 				t.Errorf("Class quoted the input: %q", got)
 			}
 		})
+	}
+}
+
+func TestClassExtraSentinelsComeFirst(t *testing.T) {
+	errClaimed := errors.New("already claimed")
+	extra := []Sentinel{{Err: errClaimed, Class: "already_claimed"}}
+	err := fmt.Errorf("claim zq8509: %w", errors.Join(errClaimed, beadserrors.ErrValidation))
+	if got := Class(err, extra...); got != "already_claimed" {
+		t.Errorf("Class with extra = %q, want already_claimed", got)
+	}
+	if got := Class(err); got != "validation" {
+		t.Errorf("Class without extra = %q, want validation", got)
+	}
+	if got := Class(fmt.Errorf("x: %w", errClaimed)); got != "*errors.errorString" {
+		t.Errorf("Class of an unlisted sentinel = %q, want *errors.errorString", got)
 	}
 }
 
@@ -118,7 +135,7 @@ func TestRecordCarriesTheClassOnly(t *testing.T) {
 	if s.Status().Code != codes.Unset || len(s.Attributes()) != 0 {
 		t.Errorf("Event failed the span: status %v, attributes %v", s.Status(), s.Attributes())
 	}
-	if ev := s.Events(); len(ev) != 1 || ev[0].Attributes[0].Value.AsString() != "*spanerr.quotingError" {
+	if ev := s.Events(); len(ev) != 1 || ev[0].Attributes[0].Value.AsString() != "*github.com/steveyegge/beads/internal/telemetry/spanerr.quotingError" {
 		t.Errorf("survived events = %v, want one exception event with the class", ev)
 	}
 }

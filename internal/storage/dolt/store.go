@@ -1194,7 +1194,7 @@ func spanSQL(q string) string {
 
 // endSpan records an error (if any) and ends the span.
 func endSpan(span trace.Span, err error) {
-	spanerr.Record(span, err)
+	spanerr.Record(span, err, storage.SpanErrorClasses...)
 	span.End()
 }
 
@@ -6753,7 +6753,7 @@ func (s *DoltStore) MergeWithStrategy(ctx context.Context, branch, strategy stri
 	// now the merge has concluded or failed on its own, so failing a
 	// concluded merge would only skip the is_blocked recompute below.
 	if resetErr := releaseMergeConn(ctx, conn); resetErr != nil {
-		spanerr.Event(span, resetErr)
+		spanerr.Event(span, resetErr, storage.SpanErrorClasses...)
 	}
 	if len(conflicts) > 0 {
 		span.SetAttributes(attribute.Int("dolt.conflicts", len(conflicts)))

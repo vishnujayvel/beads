@@ -64,10 +64,20 @@ bd stores issue data locally in a Dolt database (`.beads/dolt/`), which is gitig
 
 ### Network & Privacy
 
-Beads is local-first — the beads codebase itself contains no telemetry,
-analytics, or outbound network calls.
+Beads is local-first. bd itself sends two kinds of data, and you can turn
+each off:
 
-However, the **Dolt** database engine (a beads dependency) collects usage
+- **Anonymous usage metrics**: which commands run, the bd version and the OS
+  platform, sent to `gastownhall-eventsapi.com`; never issues, paths, remotes,
+  identity or any text you typed. `bd metrics` shows the status and an example
+  of what is sent; `bd metrics off`, `BD_DISABLE_METRICS=1` or `DO_NOT_TRACK=1`
+  turns it off.
+- **OpenTelemetry export**: off unless you set `BD_OTEL_ENABLED=true`, and
+  then sent only to the endpoint you configure. Spans and metrics carry
+  command names, ids and timings, never issue content, hook paths or error
+  text; see [Observability](docs/reference/observability.md).
+
+The **Dolt** database engine (a beads dependency) collects usage
 metrics by default, contacting `doltremoteapi.dolthub.com` even when no
 remotes are configured.
 

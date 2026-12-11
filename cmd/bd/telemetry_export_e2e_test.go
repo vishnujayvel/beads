@@ -113,8 +113,11 @@ func TestEmbeddedTelemetryExportCarriesNoIssueContent(t *testing.T) {
 	if got := exportedSpanAttr(hookSpan, "hook.path"); got != "<absent>" {
 		t.Errorf("hook.exec hook.path = %q, want it absent", got)
 	}
-	if got := exportedSpanAttr(hookSpan, "error.type"); got != "*exec.ExitError" {
-		t.Errorf("hook.exec error.type = %q, want *exec.ExitError (the hook exits 7)", got)
+	if got := exportedSpanAttr(hookSpan, "error.type"); got != "*os/exec.ExitError" {
+		t.Errorf("hook.exec error.type = %q, want *os/exec.ExitError (the hook exits 7)", got)
+	}
+	if raw, _ := json.Marshal(hookSpan); !strings.Contains(string(raw), `{"Key":"process.exit.code","Value":{"Type":"INT64","Value":7}}`) {
+		t.Errorf("hook.exec lacks process.exit.code 7:\n%s", raw)
 	}
 	if raw, _ := json.Marshal(hookSpan); strings.Contains(string(raw), hooksDir) || strings.Contains(string(raw), "exit status") {
 		t.Errorf("hook.exec exported the hook's path or its error text:\n%s", raw)

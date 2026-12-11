@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os/exec"
 	"path/filepath"
 
 	"go.opentelemetry.io/otel"
@@ -29,12 +30,17 @@ func startHookSpan(ctx context.Context, hookPath, event string, issue *types.Iss
 }
 
 // endHookSpan records err's class, never its text (an exec error quotes the
-// hook's path), and ends the span.
+// hook's path), plus process.exit.code for a hook that exited non-zero, and
+// ends the span.
 func endHookSpan(span trace.Span, err error) {
+	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
 	case errors.Is(err, errHookExecutionUnsupported):
 		spanerr.RecordClass(span, "unsupported")
+	case errors.As(err, &exitErr):
+		span.SetAttributes(attribute.Int("process.exit.code", exitErr.ExitCode()))
+		spanerr.Record(span, err)
 	default:
 		spanerr.Record(span, err)
 	}

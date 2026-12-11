@@ -26,6 +26,10 @@ func (refusingStore) GetProvenanceByRef(_ context.Context, ref string) ([]types.
 	return nil, fmt.Errorf("provenance ref %q: %w", ref, storage.ErrNotFound)
 }
 
+func (refusingStore) CloseIssue(_ context.Context, id, reason, _, _ string) error {
+	return fmt.Errorf("close %s (%q): %w", id, reason, storage.ErrCloseBlocked)
+}
+
 func (refusingStore) SearchIssues(_ context.Context, query string, _ types.IssueFilter) ([]*types.Issue, error) {
 	return nil, fmt.Errorf("search %q: bad syntax", query)
 }
@@ -50,7 +54,12 @@ func TestStorageSpansCarryNoRefOrErrorText(t *testing.T) {
 		t.Fatalf("SearchIssues error = %v, want the store's error unchanged for the caller", err)
 	}
 
+	if err := wrapped.CloseIssue(ctx, "bd-1", refMarker+" reason", "alice", "s1"); err == nil {
+		t.Fatal("CloseIssue returned nil, want the store's refusal")
+	}
+
 	wantClass := map[string]string{
+		"storage.CloseIssue":         "close_blocked",
 		"storage.GetProvenanceByRef": "not_found",
 		"storage.SearchIssues":       "*errors.errorString",
 	}

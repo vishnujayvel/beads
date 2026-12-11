@@ -199,6 +199,7 @@ Spans are only exported when `OTEL_TRACES_EXPORTER=console` — there is no trac
 | `hook.event` | Event type (`create`, `update`, `close`) |
 | `hook.name` | The hook's file name (`on_create`, `on_update`, `on_close`), never its path |
 | `bd.issue_id` | ID of the triggering issue |
+| `process.exit.code` | The script's exit code, when it exited non-zero |
 | event `hook.stdout` | The script wrote to standard output |
 | event `hook.stderr` | The script wrote to standard error |
 
@@ -214,11 +215,18 @@ A failed span records the class of its error, never the error's text, because
 an error message can quote the input that failed (a rejected `bd batch` line, a
 SQL value, a hook's path, a tracker or model API reply). The class is the span
 attribute `error.type`, the `exception.type` of its `exception` event (which
-has no `exception.message`), and the status description. It is one of
-`canceled`, `deadline_exceeded`, `validation`, `not_found`, `not_initialized`
-or `unsupported`, else the Go type of the underlying error, for example
-`*exec.ExitError` for a hook that exited non-zero. The full message still goes
-to stderr, which bd does not export.
+has no `exception.message`), and the status description. It names the
+error without quoting it:
+
+- a storage refusal by name, such as `already_claimed`, `close_blocked` or
+  `version_mismatch`;
+- a shared condition: `canceled`, `deadline_exceeded`, `validation`,
+  `not_found`, `not_initialized`, `unsupported`, `not_exist`,
+  `permission_denied` or `exist`;
+- otherwise the package-qualified Go type of the underlying error, for
+  example `*os/exec.ExitError` for a hook that exited non-zero.
+
+The full message still goes to stderr, which bd does not export.
 
 ### Issue content
 

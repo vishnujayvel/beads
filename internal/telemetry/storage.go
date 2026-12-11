@@ -109,7 +109,7 @@ func (s *InstrumentedStorage) done(ctx context.Context, span trace.Span, started
 	ms := Milliseconds(time.Since(started.at))
 	s.dur.Record(ctx, ms, started.metric)
 	if err != nil {
-		spanerr.Record(span, err)
+		spanerr.Record(span, err, storage.SpanErrorClasses...)
 		s.errs.Add(ctx, 1, started.metric)
 	}
 	span.End()

@@ -17,7 +17,7 @@ Telemetry is hard opt-in: nothing is emitted unless `BD_OTEL_ENABLED=true` is se
 
 All command spans automatically carry `bd.command`, `bd.version`, `bd.args` from startup context; `bd.actor` is added after actor resolution.
 
-**No issue content in any span (#8505).** Span attributes and events carry identifiers (issue ids, actors, issue types, config and slot keys, branch and remote names, the hook name), SQL text with its `?` placeholders, counts and durations, never issue content: no title, description, notes, label, comment, reason, search text, commit message or hook output. Some identifiers repeat what the user typed (an issue id, an `--actor` value, a `bd kv set` key, a branch name); `bd.args` never carries an argument or a flag value. `TestEmbeddedTelemetryExportCarriesNoIssueContent` (`cmd/bd/telemetry_export_e2e_test.go`) runs a representative set of content-bearing verbs with the console exporters and fails on any marker in the export. No span carries a hook path, a `GetProvenanceByRef` ref or error text (#8509): a failed span records only its error class (`error.type`, the `exception` event's `exception.type`, the status description) through `internal/telemetry/spanerr`, because an error message can quote the input that failed. A new span that can fail records through `spanerr.Record`, never `span.RecordError` or a status description built from `err.Error()`.
+**No issue content in any span (#8505).** Span attributes and events carry identifiers (issue ids, actors, issue types, config and slot keys, branch and remote names, the hook name), SQL text with its `?` placeholders, counts and durations, never issue content: no title, description, notes, label, comment, reason, search text, commit message or hook output. Some identifiers repeat what the user typed (an issue id, an `--actor` value, a `bd kv set` key, a branch name); `bd.args` never carries an argument or a flag value. `TestEmbeddedTelemetryExportCarriesNoIssueContent` (`cmd/bd/telemetry_export_e2e_test.go`) runs a representative set of content-bearing verbs with the console exporters and fails on any marker in the export. No span carries a hook path, a `GetProvenanceByRef` ref or error text (#8509): a failed span records only its error class (`error.type`, the `exception` event's `exception.type`, the status description) through `internal/telemetry/spanerr`, because an error message can quote the input that failed. Storage spans pass `storage.SpanErrorClasses` so a refusal is named (`already_claimed`, `close_blocked`, ...). A forbidigo rule in `.golangci.yml` rejects `span.RecordError` and `codes.Error` outside `spanerr`.
 
 ---
 
@@ -377,6 +377,7 @@ Emitted for hook execution, as a root span (hooks run asynchronously, so the spa
 |---|---|---|
 | `hook.event` | string | Event type: `create`, `update` or `close` (the only hook events, run from `.beads/hooks/on_create`, `on_update`, `on_close`) |
 | `hook.name` | string | The hook's file name (`on_create`, `on_update`, `on_close`); never its path, which can carry the OS user name |
+| `process.exit.code` | int | The script's exit code, when it exited non-zero |
 | `bd.issue_id` | string | ID of triggering issue |
 
 Stdout/stderr are added as span **events** (not attributes), each only when non-empty:
@@ -417,7 +418,7 @@ Emitted by the external-tracker sync engine (`internal/tracker/engine.go`, used 
 
 | Span | Attributes |
 |---|---|
-| `tracker.sync` | `sync.tracker` (string), `sync.pull`, `sync.push`, `sync.dry_run` (bool); on completion `sync.pulled`, `sync.pushed`, `sync.conflicts`, `sync.created`, `sync.updated`, `sync.skipped`, `sync.errors` (int) |
+| `tracker.sync` | `sync.tracker` (string), `sync.pull`, `sync.push`, `sync.dry_run` (bool); on completion `sync.pulled`, `sync.pushed`, `sync.conflicts`, `sync.created`, `sync.updated`, `sync.skipped`, `sync.errors` (int); on a failed pull or push `sync.failed_phase` (`pull` or `push`) |
 | `tracker.pull` | `sync.tracker`, `sync.dry_run`; on completion `sync.created`, `sync.updated`, `sync.skipped` |
 | `tracker.push` | `sync.tracker`, `sync.dry_run`; on completion of a per-issue push `sync.created`, `sync.updated`, `sync.skipped`, `sync.errors`. A batch push (`bd notion`, and `bd linear` except under `--dry-run`) returns before setting them |
 | `tracker.detect_conflicts` | `sync.tracker`; `sync.conflicts` |

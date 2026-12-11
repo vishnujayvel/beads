@@ -10,13 +10,15 @@
 //
 // The package imports only stdlib, OpenTelemetry and beadserrors so that any
 // package that starts spans can use it, including ones internal/telemetry
-// itself imports (internal/hooks).
+// depends on (internal/hooks, internal/storage).
 package spanerr
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"reflect"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -25,37 +27,66 @@ import (
 	"github.com/steveyegge/beads/beadserrors"
 )
 
-// sentinels maps the shared error vocabulary to its class. Checked in order,
-// so a wrapped context error outranks a not-found it may sit beside.
-var sentinels = []struct {
-	err   error
-	class string
-}{
+// Sentinel names an error value whose text is fixed, so its class may be its
+// name.
+type Sentinel struct {
+	Err   error
+	Class string
+}
+
+// sentinels is the shared error vocabulary. Checked in order, so a wrapped
+// context error outranks a not-found it may sit beside.
+var sentinels = []Sentinel{
 	{context.Canceled, "canceled"},
 	{context.DeadlineExceeded, "deadline_exceeded"},
 	{beadserrors.ErrValidation, "validation"},
 	{beadserrors.ErrNotFound, "not_found"},
 	{beadserrors.ErrNotInitialized, "not_initialized"},
+	{fs.ErrNotExist, "not_exist"},
+	{fs.ErrPermission, "permission_denied"},
+	{fs.ErrExist, "exist"},
 }
 
-// Class names err without quoting it: a known sentinel's name, "unsupported"
-// for a *beadserrors.ErrUnsupported, otherwise the Go type of the innermost
-// error in its chain (for example *exec.ExitError or *mysql.MySQLError).
-// It returns "" for a nil error.
-func Class(err error) string {
+// Class names err without quoting it. It is the class of the first matching
+// entry of extra, else of the shared vocabulary (canceled, deadline_exceeded,
+// validation, not_found, not_initialized, not_exist, permission_denied,
+// exist), else "unsupported" for a *beadserrors.ErrUnsupported, else the
+// package-qualified Go type of the innermost error in its chain (for example
+// *os/exec.ExitError). It returns "" for a nil error.
+func Class(err error, extra ...Sentinel) string {
 	if err == nil {
 		return ""
 	}
+	for _, s := range extra {
+		if errors.Is(err, s.Err) {
+			return s.Class
+		}
+	}
 	for _, s := range sentinels {
-		if errors.Is(err, s.err) {
-			return s.class
+		if errors.Is(err, s.Err) {
+			return s.Class
 		}
 	}
 	var unsupported *beadserrors.ErrUnsupported
 	if errors.As(err, &unsupported) {
 		return "unsupported"
 	}
-	return fmt.Sprintf("%T", root(err))
+	return typeName(root(err))
+}
+
+// typeName is the package-qualified name of err's type, such as
+// *os/exec.ExitError, so types of the same name in two packages stay apart.
+func typeName(err error) string {
+	t := reflect.TypeOf(err)
+	stars := ""
+	for t.Kind() == reflect.Pointer {
+		stars += "*"
+		t = t.Elem()
+	}
+	if t.Name() == "" || t.PkgPath() == "" {
+		return fmt.Sprintf("%T", err)
+	}
+	return stars + t.PkgPath() + "." + t.Name()
 }
 
 // root follows err's wrap chain to its innermost error, taking the first
@@ -81,12 +112,13 @@ func root(err error) error {
 	}
 }
 
-// Record marks span failed with err's class. It does nothing for a nil error.
-func Record(span trace.Span, err error) {
+// Record marks span failed with err's class (see Class, which extra is passed
+// to). It does nothing for a nil error.
+func Record(span trace.Span, err error, extra ...Sentinel) {
 	if err == nil {
 		return
 	}
-	RecordClass(span, Class(err))
+	RecordClass(span, Class(err, extra...))
 }
 
 // RecordClass marks span failed with class, for a caller that knows a better
@@ -99,9 +131,9 @@ func RecordClass(span trace.Span, class string) {
 
 // Event records err's class as an exception event without failing span, for
 // an error the operation survives. It does nothing for a nil error.
-func Event(span trace.Span, err error) {
+func Event(span trace.Span, err error, extra ...Sentinel) {
 	if err == nil {
 		return
 	}
-	span.AddEvent("exception", trace.WithAttributes(attribute.String("exception.type", Class(err))))
+	span.AddEvent("exception", trace.WithAttributes(attribute.String("exception.type", Class(err, extra...))))
 }

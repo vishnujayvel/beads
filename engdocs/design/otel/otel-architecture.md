@@ -593,7 +593,7 @@ Every factual claim in this document is backed by a specific source location. Th
 | Span `hook.exec` created in `runHook` | `hooks_otel.go` (`startHookSpan`) |
 | Span attrs: `hook.event`, `hook.name` (never the path, #8509), `bd.issue_id` | `hooks_otel.go` (`startHookSpan`) |
 | A failed hook records its error class only | `hooks_otel.go` (`endHookSpan`) |
-| Stdout/stderr added as span events via `addHookOutputEvents` | `hooks_otel.go:17, 20` |
+| Stdout/stderr added as span events via `addHookOutputEvents` | `hooks_otel.go` (`addHookOutputEvents`) |
 | `hook.stdout` / `hook.stderr` events carry `bytes` only (no output text since #8505) | `hooks_otel.go` |
 | No metric counters or histograms for hooks | grep `internal/hooks/` for `Counter\|Histogram` → zero matches |
 

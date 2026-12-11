@@ -69,10 +69,11 @@ func TestHookSpanCarriesNoPathOrErrorText(t *testing.T) {
 		script    string
 		timeout   time.Duration
 		wantClass string
+		wantExit  string
 	}{
-		{"exits non-zero", "#!/bin/sh\necho " + marker + " >&2\nexit 3\n", 10 * time.Second, "*exec.ExitError"},
-		{"times out", "#!/bin/sh\nsleep 30\n", 200 * time.Millisecond, "deadline_exceeded"},
-		{"cannot start", "#!/nonexistent-interpreter-8509\n", 10 * time.Second, "syscall.Errno"},
+		{"exits non-zero", "#!/bin/sh\necho " + marker + " >&2\nexit 3\n", 10 * time.Second, "*os/exec.ExitError", "3"},
+		{"times out", "#!/bin/sh\nsleep 30\n", 200 * time.Millisecond, "deadline_exceeded", "<absent>"},
+		{"cannot start", "#!/nonexistent-interpreter-8509\n", 10 * time.Second, "not_exist", "<absent>"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,15 +86,23 @@ func TestHookSpanCarriesNoPathOrErrorText(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner := &Runner{hooksDir: hooksDir, timeout: tc.timeout}
-			if err := runner.RunSync(EventCreate, &types.Issue{ID: "bd-8509"}); err == nil {
+			issueID := "bd-8509-" + strings.ReplaceAll(tc.name, " ", "-")
+			if err := runner.RunSync(EventCreate, &types.Issue{ID: issueID}); err == nil {
 				t.Fatal("RunSync returned nil, want the hook's failure")
 			}
 
-			spans := recorder.Ended()
-			if len(spans) != 1 {
-				t.Fatalf("ended %d spans, want 1", len(spans))
+			// Only this run's span: an async hook another test left running
+			// may end on the same global provider.
+			var mine []sdktrace.ReadOnlySpan
+			for _, span := range recorder.Ended() {
+				if spanAttr(span, "bd.issue_id") == issueID {
+					mine = append(mine, span)
+				}
 			}
-			span := spans[0]
+			if len(mine) != 1 {
+				t.Fatalf("ended %d hook.exec spans for %s, want 1", len(mine), issueID)
+			}
+			span := mine[0]
 			if text := spanText(span); strings.Contains(text, marker) || strings.Contains(text, hooksDir) {
 				t.Errorf("hook.exec exported the hook's path or output:\n%s", text)
 			}
@@ -108,6 +117,9 @@ func TestHookSpanCarriesNoPathOrErrorText(t *testing.T) {
 			}
 			if got := spanAttr(span, "error.type"); got != tc.wantClass {
 				t.Errorf("error.type = %q, want %q", got, tc.wantClass)
+			}
+			if got := spanAttr(span, "process.exit.code"); got != tc.wantExit {
+				t.Errorf("process.exit.code = %q, want %q", got, tc.wantExit)
 			}
 		})
 	}
