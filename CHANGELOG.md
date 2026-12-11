@@ -1693,6 +1693,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd mol bond` and `bd mol seed` refuse a `--var` nothing can use.** Both
+  dropped an unknown name silently, so a typo in an optional or condition
+  var bonded (or vouched for) a formula that `bd mol pour` refuses with
+  `unknown variables: ...`. They now give the same error, under `--dry-run`
+  too, and bond refuses before it opens a routed rig for writing. Bond checks
+  the proto it spawns (both protos for a compound proto) and counts a name
+  used in `--ref` as used when it spawns an arm. As with pour, a proto loaded
+  from the database is not checked, and a bond of two molecules is not
+  checked at all. (#6200)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
