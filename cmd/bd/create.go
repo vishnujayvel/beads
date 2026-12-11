@@ -390,6 +390,14 @@ var createCmd = &cobra.Command{
 			if targetBeadsDir, err := checkRepoTargetInitializable(repoPath, allowCreate); err != nil {
 				return handleRepoTargetInitError(targetBeadsDir, err)
 			}
+			if explicitID != "" {
+				if _, err := validation.ValidateIDFormat(explicitID); err != nil {
+					return HandleError("%v", err)
+				}
+				if err := previewCreateIDPrefix(rootCtx, repoPath, explicitID, forceCreate); err != nil {
+					return err
+				}
+			}
 			return renderDryRun()
 		}
 
@@ -514,17 +522,10 @@ var createCmd = &cobra.Command{
 		// explicit --id never reaches here with a parent (refused above).
 
 		if explicitID != "" {
-			_, err := validation.ValidateIDFormat(explicitID)
-			if err != nil {
+			if _, err := validation.ValidateIDFormat(explicitID); err != nil {
 				return HandleError("%v", err)
 			}
-
-			// Validate prefix matches database prefix (YAML config takes
-			// precedence over DB, except under --global — see
-			// loadEmbeddedIDPrefixes).
-			dbPrefix, allowedPrefixes := loadEmbeddedIDPrefixes()
-
-			if err := validation.ValidateIDPrefixAllowed(explicitID, dbPrefix, allowedPrefixes, forceCreate); err != nil {
+			if err := validateCreateIDPrefix(explicitID, store, forceCreate); err != nil {
 				return HandleError("%v", err)
 			}
 		}
@@ -867,6 +868,42 @@ func mergeCreateLabels(labels, inheritedLabels []string) []string {
 		return nil
 	}
 	return merged
+}
+
+// validateCreateIDPrefix applies the direct route's --id prefix rule against
+// the store the create writes to (YAML config takes precedence over DB, except
+// under --global; see loadIDPrefixesFrom).
+func validateCreateIDPrefix(explicitID string, s storage.DoltStorage, force bool) error {
+	dbPrefix, allowedPrefixes := loadIDPrefixesFrom(s)
+	return validation.ValidateIDPrefixAllowed(explicitID, dbPrefix, allowedPrefixes, force)
+}
+
+// previewCreateIDPrefix refuses a --dry-run --id whose prefix the create it
+// previews would refuse (GH#6107); its error is already reported. A routed preview reads the target's prefix
+// through the same read-only store a --parent preview opens. A remote target,
+// or a local one the create would initialize, has no prefix to read yet, so
+// its preview checks the ID format only.
+func previewCreateIDPrefix(ctx context.Context, repoPath, explicitID string, force bool) error {
+	if force {
+		return nil
+	}
+	prefixStore := store
+	if repoPath != "." {
+		targetBeadsDir := filepath.Join(routing.ExpandPath(repoPath), ".beads")
+		if remotecache.IsRemoteURL(repoPath) || !fileExists(targetBeadsDir, "metadata.json") {
+			return nil
+		}
+		target, err := openDryRunTargetStore(ctx, repoPath)
+		if err != nil {
+			return handleCreateTargetStoreError(err, targetBeadsDir, "%v")
+		}
+		defer func() { _ = target.Close() }()
+		prefixStore = target
+	}
+	if err := validateCreateIDPrefix(explicitID, prefixStore, false); err != nil {
+		return HandleError("%v", err)
+	}
+	return nil
 }
 
 // createIDPrefixOverride is the prefix an explicit --id must match, when the

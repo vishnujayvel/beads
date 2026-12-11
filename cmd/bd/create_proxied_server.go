@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
+	storeissueops "github.com/steveyegge/beads/internal/storage/issueops"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
@@ -59,6 +60,9 @@ func runCreateProxiedSingle(_ *cobra.Command, ctx context.Context, in createInpu
 	if in.dryRun {
 		if uowProvider == nil {
 			return HandleError("proxied-server UOW provider not initialized")
+		}
+		if err := checkProxiedDryRunIDPrefix(ctx, in); err != nil {
+			return err
 		}
 		previewLabels := in.labels
 		if in.parentID != "" {
@@ -428,4 +432,31 @@ func uowIssueExists(ctx context.Context, uw uow.UnitOfWork) func(id string) (boo
 		}
 		return false, nil
 	}
+}
+
+// checkProxiedDryRunIDPrefix refuses a --dry-run --id whose prefix the create
+// it previews would refuse (GH#6107): the role's own rule
+// (storeissueops.ValidateCreateIDPrefix) against the same create context, with
+// the workspace's config.yaml prefix passed as CreateRequest.IDPrefix.
+func checkProxiedDryRunIDPrefix(ctx context.Context, in createInput) error {
+	if in.explicitID == "" || in.force {
+		return nil
+	}
+	uw, err := uowProvider.NewUOW(ctx)
+	if err != nil {
+		return HandleError("open unit of work: %v", err)
+	}
+	cctx, err := uw.ConfigUseCase().LoadCreateContext(ctx)
+	uw.Close(ctx)
+	if err != nil {
+		return HandleError("load create context: %v", err)
+	}
+	err = storeissueops.ValidateCreateIDPrefix(in.explicitID, createIDPrefixOverride(), storeissueops.PublicCreateContext{
+		IssuePrefix:     cctx.IssuePrefix,
+		AllowedPrefixes: cctx.AllowedPrefixes,
+	})
+	if err != nil {
+		return HandleError("%v", err)
+	}
+	return nil
 }

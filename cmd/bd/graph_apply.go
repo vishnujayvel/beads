@@ -720,10 +720,16 @@ func validateGraphApplyExplicitIDPrefixes(plan *GraphApplyPlan, dbPrefix, allowe
 // project (GH#2469) — except under --global, where the shared database's own
 // stored prefix wins (GH#4957).
 func loadEmbeddedIDPrefixes() (dbPrefix, allowedPrefixes string) {
+	return loadIDPrefixesFrom(store)
+}
+
+// loadIDPrefixesFrom is loadEmbeddedIDPrefixes for a store other than the
+// command's own, such as the read-only target a routed --dry-run opens.
+func loadIDPrefixesFrom(s storage.DoltStorage) (dbPrefix, allowedPrefixes string) {
 	var storePrefix string
-	if store != nil {
-		storePrefix, _ = store.GetConfig(rootCtx, "issue_prefix")         // Best effort: empty prefix is a valid fallback
-		allowedPrefixes, _ = store.GetConfig(rootCtx, "allowed_prefixes") // Best effort: empty means no prefix restriction
+	if s != nil {
+		storePrefix, _ = s.GetConfig(rootCtx, "issue_prefix")         // Best effort: empty prefix is a valid fallback
+		allowedPrefixes, _ = s.GetConfig(rootCtx, "allowed_prefixes") // Best effort: empty means no prefix restriction
 	}
 	// Under --global the shared database's stored prefix wins over the
 	// project YAML overlay (GH#4957); selectCreateIDPrefix owns that rule.

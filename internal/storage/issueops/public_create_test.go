@@ -395,3 +395,34 @@ func TestPreparePublicCreateRequestHonorsTheCallerSuppliedIDPrefix(t *testing.T)
 		t.Errorf("ForceIDPrefix did not bypass the caller-supplied prefix: %v", err)
 	}
 }
+
+func TestValidateCreateIDPrefix(t *testing.T) {
+	cases := []struct {
+		name          string
+		id            string
+		requestPrefix string
+		prefix        string
+		allowed       string
+		wantErr       bool
+	}{
+		{name: "own prefix", id: "bd-abc", prefix: "bd"},
+		{name: "own prefix stored with hyphen", id: "bd-abc", prefix: "bd-"},
+		{name: "foreign prefix", id: "other-abc", prefix: "bd", wantErr: true},
+		{name: "allowed prefix", id: "ops-abc", prefix: "bd", allowed: "ops, qa"},
+		{name: "prefix is a whole segment", id: "bdx-abc", prefix: "bd", wantErr: true},
+		{name: "request prefix wins", id: "yml-abc", requestPrefix: "yml", prefix: "bd"},
+		{name: "stored prefix refused under a request prefix", id: "bd-abc", requestPrefix: "yml", prefix: "bd", wantErr: true},
+		{name: "allowed prefix counts under a request prefix", id: "ops-abc", requestPrefix: "yml", prefix: "bd", allowed: "ops"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateCreateIDPrefix(tc.id, tc.requestPrefix, PublicCreateContext{IssuePrefix: tc.prefix, AllowedPrefixes: tc.allowed})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateCreateIDPrefix(%q) = %v, wantErr %v", tc.id, err, tc.wantErr)
+			}
+			if err != nil && (!errors.Is(err, storage.ErrValidation) || !errors.Is(err, storage.ErrPrefixMismatch)) {
+				t.Errorf("refusal %v must wrap ErrValidation and ErrPrefixMismatch", err)
+			}
+		})
+	}
+}

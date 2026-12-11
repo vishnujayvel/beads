@@ -1693,6 +1693,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd create --dry-run --id` refuses the IDs `bd create` refuses.** The
+  preview returned before any `--id` check, so it showed `ID: zzztest` (no
+  prefix) or `ID: other-x` (a prefix the workspace does not allow) for a
+  create that fails. It now checks the ID format, then the prefix and
+  `allowed_prefixes` the create would use (`config.yaml`'s `issue-prefix`
+  first, except under `--global`), on the direct, `--repo` and proxied
+  routes; `--force` skips the prefix check as it does for the create. A
+  preview whose target has no store yet (a remote URL, or a repo the create
+  would initialize) checks the format only. (#6107)
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject

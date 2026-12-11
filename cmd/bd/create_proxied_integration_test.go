@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,6 +210,59 @@ func TestProxiedServerCreate2B(t *testing.T) {
 		}
 		if count != 0 {
 			t.Errorf("expected dry-run to persist nothing, found %d issues", count)
+		}
+	})
+
+	t.Run("dry_run_validates_explicit_id", func(t *testing.T) {
+		t.Parallel()
+		// GH#6107: the preview refuses exactly the --id the create refuses.
+		p := newSharedProxiedProject(t, bd, "dri")
+		if out, err := bdProxiedRun(t, bd, p.dir, "config", "set", "allowed_prefixes", "ops"); err != nil {
+			t.Fatalf("bd config set allowed_prefixes: %v\n%s", err, out)
+		}
+		cases := []struct {
+			id      string
+			extra   []string
+			wantErr string
+		}{
+			{id: "zzztest", wantErr: "invalid ID format 'zzztest'"},
+			{id: "other-zzztest", wantErr: "does not match configured prefix dri"},
+			{id: "other-zzzforce", extra: []string{"--force"}},
+			{id: "ops-zzzallowed"},
+			{id: "dri-zzzown"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.id, func(t *testing.T) {
+				base := []string{"create", "Probe", "--id", tc.id}
+				dryOut, dryErr := bdProxiedRun(t, bd, p.dir, append(append(slices.Clone(base), "--dry-run"), tc.extra...)...)
+				if dryErr == nil && !strings.Contains(string(dryOut), "ID: "+tc.id) {
+					t.Errorf("dry-run preview does not show ID %s:\n%s", tc.id, dryOut)
+				}
+				realOut, realErr := bdProxiedRun(t, bd, p.dir, append(slices.Clone(base), tc.extra...)...)
+				for _, run := range []struct {
+					label string
+					out   []byte
+					err   error
+				}{{"dry-run", dryOut, dryErr}, {"create", realOut, realErr}} {
+					switch {
+					case tc.wantErr == "" && run.err != nil:
+						t.Errorf("%s failed, want success: %v\n%s", run.label, run.err, run.out)
+					case tc.wantErr != "" && run.err == nil:
+						t.Errorf("%s succeeded, want %q:\n%s", run.label, tc.wantErr, run.out)
+					case tc.wantErr != "" && !strings.Contains(string(run.out), tc.wantErr):
+						t.Errorf("%s refused with the wrong message, want %q:\n%s", run.label, tc.wantErr, run.out)
+					}
+				}
+			})
+		}
+		db := openProxiedDB(t, p)
+		var count int
+		if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM issues").Scan(&count); err != nil {
+			t.Fatalf("query issues: %v", err)
+		}
+		// Only the three real creates that pass may have written a row.
+		if count != 3 {
+			t.Errorf("issues after the probes = %d, want 3 (the passing real creates)", count)
 		}
 	})
 

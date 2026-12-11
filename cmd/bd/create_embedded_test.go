@@ -1131,6 +1131,146 @@ func TestEmbeddedCreateDryRunRepoDoesNotInitializeTarget(t *testing.T) {
 	}
 }
 
+// TestEmbeddedCreateDryRunValidatesExplicitID guards GH#6107: a --dry-run
+// with --id fails exactly where the create it previews fails, and a preview
+// that passes still writes nothing.
+func TestEmbeddedCreateDryRunValidatesExplicitID(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt create tests")
+	}
+	t.Parallel()
+
+	bd := buildEmbeddedBD(t)
+	dir, beadsDir, _ := bdInit(t, bd, "--prefix", "dri")
+	if out, err := bdRunWithFlockRetry(t, bd, dir, "config", "set", "allowed_prefixes", "ops"); err != nil {
+		t.Fatalf("bd config set allowed_prefixes: %v\n%s", err, out)
+	}
+
+	t.Run("own workspace", func(t *testing.T) {
+		for _, tc := range []createIDParityCase{
+			{id: "zzztest", wantErr: "invalid ID format 'zzztest'"},
+			{id: "other-zzztest", wantErr: "prefix mismatch: database uses 'dri-'"},
+			{id: "other-zzzforce", extra: []string{"--force"}},
+			{id: "ops-zzzallowed"},
+			{id: "dri-zzzown"},
+		} {
+			checkCreateIDParity(t, bd, dir, tc)
+		}
+	})
+
+	t.Run("json refusal matches the create", func(t *testing.T) {
+		args := []string{"create", "Probe", "--id", "zzzjson", "--json"}
+		dryStdout, dryStderr, dryCode := runCreateForExitCode(t, bd, dir, append(slices.Clone(args), "--dry-run"))
+		realStdout, realStderr, realCode := runCreateForExitCode(t, bd, dir, args)
+		if dryCode != 1 || realCode != 1 {
+			t.Fatalf("exit codes: dry-run %d, create %d; want 1 and 1", dryCode, realCode)
+		}
+		if dryStdout != realStdout || dryStderr != realStderr {
+			t.Errorf("dry-run --json output differs from the create's:\ndry-run stdout %q stderr %q\ncreate  stdout %q stderr %q",
+				dryStdout, dryStderr, realStdout, realStderr)
+		}
+	})
+
+	t.Run("routed to an initialized target", func(t *testing.T) {
+		targetDir := t.TempDir()
+		initGitRepoAt(t, targetDir)
+		runBDInit(t, bd, targetDir, "--prefix", "tgt")
+		for _, tc := range []createIDParityCase{
+			{id: "zzzrouted", extra: []string{"--repo", targetDir}, wantErr: "invalid ID format 'zzzrouted'"},
+			{id: "dri-zzzrouted", extra: []string{"--repo", targetDir}, wantErr: "prefix mismatch: database uses 'tgt-'"},
+			{id: "tgt-zzzrouted", extra: []string{"--repo", targetDir}, showDir: targetDir},
+		} {
+			checkCreateIDParity(t, bd, dir, tc)
+		}
+	})
+
+	t.Run("routed to a target the create would initialize", func(t *testing.T) {
+		targetDir := t.TempDir()
+		initGitRepoAt(t, targetDir)
+		out, err := bdRunWithFlockRetry(t, bd, dir, "create", "Probe", "--id", "zzzuninit", "--dry-run", "--repo", targetDir)
+		if err == nil || !strings.Contains(string(out), "invalid ID format 'zzzuninit'") {
+			t.Errorf("dry-run to an uninitialized target: err %v, want the format refusal:\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(targetDir, ".beads")); !os.IsNotExist(err) {
+			t.Errorf("dry-run target .beads stat err = %v, want not exist", err)
+		}
+	})
+
+	// Last: it rewrites the workspace's config.yaml.
+	t.Run("config.yaml issue-prefix refuses the database's", func(t *testing.T) {
+		cfgPath := filepath.Join(beadsDir, "config.yaml")
+		cfg, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, append(cfg, []byte("\nissue-prefix: \"yml\"\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkCreateIDParity(t, bd, dir, createIDParityCase{id: "dri-zzzyaml", wantErr: "prefix mismatch: database uses 'yml-'"})
+	})
+}
+
+type createIDParityCase struct {
+	id      string
+	extra   []string
+	wantErr string // empty: the preview and the create both succeed
+	showDir string // where a created issue is looked up; empty: the caller's workspace
+}
+
+// checkCreateIDParity runs `bd create --id` as a --dry-run and then for real,
+// and checks that both meet tc.wantErr and that the dry-run wrote nothing.
+func checkCreateIDParity(t *testing.T, bd, dir string, tc createIDParityCase) {
+	t.Helper()
+	showDir := tc.showDir
+	if showDir == "" {
+		showDir = dir
+	}
+	base := []string{"create", "Probe", "--id", tc.id}
+	dryOut, dryErr := bdRunWithFlockRetry(t, bd, dir, append(append(slices.Clone(base), "--dry-run"), tc.extra...)...)
+	checkCreateOutcome(t, "dry-run --id "+tc.id, tc.wantErr, string(dryOut), dryErr)
+	if dryErr == nil && !strings.Contains(string(dryOut), "ID: "+tc.id) {
+		t.Errorf("dry-run preview does not show ID %s:\n%s", tc.id, dryOut)
+	}
+	if out, err := bdRunWithFlockRetry(t, bd, showDir, "show", tc.id, "--json"); err == nil {
+		t.Fatalf("dry-run persisted %s:\n%s", tc.id, out)
+	}
+	realOut, realErr := bdRunWithFlockRetry(t, bd, dir, append(slices.Clone(base), tc.extra...)...)
+	checkCreateOutcome(t, "create --id "+tc.id, tc.wantErr, string(realOut), realErr)
+	if realErr == nil {
+		if out, err := bdRunWithFlockRetry(t, bd, showDir, "show", tc.id, "--json"); err != nil {
+			t.Errorf("create --id %s succeeded but show fails: %v\n%s", tc.id, err, out)
+		}
+	}
+}
+
+func checkCreateOutcome(t *testing.T, label, wantErr, out string, err error) {
+	t.Helper()
+	switch {
+	case wantErr == "" && err != nil:
+		t.Errorf("%s failed, want success: %v\n%s", label, err, out)
+	case wantErr != "" && err == nil:
+		t.Errorf("%s succeeded, want refusal containing %q:\n%s", label, wantErr, out)
+	case wantErr != "" && !strings.Contains(out, wantErr):
+		t.Errorf("%s refused with the wrong message, want %q:\n%s", label, wantErr, out)
+	}
+}
+
+func runCreateForExitCode(t *testing.T, bd, dir string, args []string) (stdout, stderr string, code int) {
+	t.Helper()
+	cmd := exec.Command(bd, args...)
+	cmd.Dir = dir
+	cmd.Env = bdEnv(dir)
+	outBuf, errBuf, err := runCommandBuffers(t, cmd)
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatalf("bd %s: %v", strings.Join(args, " "), err)
+	}
+	if ee != nil {
+		code = ee.ExitCode()
+	}
+	return outBuf.String(), errBuf.String(), code
+}
+
 func TestEmbeddedCreateCrossRepoDryRunWithParent(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt create tests")

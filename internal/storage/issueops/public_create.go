@@ -98,15 +98,8 @@ func PreparePublicCreateRequest(request publicops.CreateRequest, context PublicC
 		issue.CreatedBy = request.Actor
 	}
 	if issue.ID != "" && !request.ForceIDPrefix {
-		// The caller's prefix wins when it supplied one; see
-		// CreateRequest.IDPrefix for why a front door may know better than the
-		// substrate does.
-		prefix := context.IssuePrefix
-		if request.IDPrefix != "" {
-			prefix = request.IDPrefix
-		}
-		if err := ValidateIssueIDPrefix(issue.ID, strings.TrimSuffix(prefix, "-"), context.AllowedPrefixes); err != nil {
-			return publicops.CreateRequest{}, publicCreateValidationError(err)
+		if err := ValidateCreateIDPrefix(issue.ID, request.IDPrefix, context); err != nil {
+			return publicops.CreateRequest{}, err
 		}
 	}
 	if err := PrepareIssueForInsert(issue, context.CustomStatuses, context.CustomTypes); err != nil {
@@ -124,6 +117,22 @@ func PreparePublicCreateRequest(request publicops.CreateRequest, context PublicC
 		return publicops.CreateRequest{}, err
 	}
 	return prepared, nil
+}
+
+// ValidateCreateIDPrefix is the public create's prefix rule for an explicit
+// ID: it must start with the caller's prefix when it supplied one (see
+// CreateRequest.IDPrefix for why a front door may know better than the
+// substrate does), else the context's, or with one of the allowed prefixes.
+// A refusal wraps ErrValidation. Callers skip it under ForceIDPrefix.
+func ValidateCreateIDPrefix(id, requestPrefix string, context PublicCreateContext) error {
+	prefix := context.IssuePrefix
+	if requestPrefix != "" {
+		prefix = requestPrefix
+	}
+	if err := ValidateIssueIDPrefix(id, strings.TrimSuffix(prefix, "-"), context.AllowedPrefixes); err != nil {
+		return publicCreateValidationError(err)
+	}
+	return nil
 }
 
 // ClassifyPublicCreateError adds ErrValidation only to known deterministic
