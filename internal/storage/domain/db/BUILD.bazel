@@ -62,6 +62,7 @@ go_test(
         "dependency_usecase_extras_test.go",
         "dependency_usecase_metadata_test.go",
         "dependency_usecase_test.go",
+        "dolt_test.go",
         "events_test.go",
         "field_length_test.go",
         "is_blocked_test.go",
