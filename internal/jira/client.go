@@ -449,35 +449,16 @@ func (c *Client) setAuth(req *http.Request) {
 	}
 }
 
-// DescriptionToPlainText extracts plain text from Jira's ADF (Atlassian Document Format).
-// Jira v3 API returns descriptions as ADF JSON, not plain text.
+// DescriptionToPlainText renders a Jira description as text. Jira v3 returns
+// ADF JSON, which becomes Markdown (lists, tables, headings, inline
+// formatting); v2 returns a plain string, which is kept as is.
 func DescriptionToPlainText(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
 	}
 
-	// Try to parse as ADF document
-	var doc struct {
-		Type    string `json:"type"`
-		Content []struct {
-			Type    string `json:"type"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"content"`
-	}
-
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		// Not JSON - treat as plain text string
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			return s
-		}
-		return string(raw)
-	}
-
-	if doc.Type != "doc" {
+	var doc adfNode
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Type != "doc" {
 		// Not ADF - try plain string
 		var s string
 		if err := json.Unmarshal(raw, &s); err == nil {
@@ -486,21 +467,7 @@ func DescriptionToPlainText(raw json.RawMessage) string {
 		return string(raw)
 	}
 
-	// Extract text from ADF nodes
-	var parts []string
-	for _, block := range doc.Content {
-		var line []string
-		for _, inline := range block.Content {
-			if inline.Text != "" {
-				line = append(line, inline.Text)
-			}
-		}
-		if len(line) > 0 {
-			parts = append(parts, strings.Join(line, ""))
-		}
-	}
-
-	return strings.Join(parts, "\n")
+	return adfToMarkdown(doc)
 }
 
 // PlainTextToADF converts plain text to Jira's ADF (Atlassian Document Format).
@@ -509,31 +476,10 @@ func PlainTextToADF(text string) json.RawMessage {
 		return nil
 	}
 
-	paragraphs := strings.Split(text, "\n")
-	var content []interface{}
-	for _, para := range paragraphs {
-		if para == "" {
-			content = append(content, map[string]interface{}{
-				"type":    "paragraph",
-				"content": []interface{}{},
-			})
-			continue
-		}
-		content = append(content, map[string]interface{}{
-			"type": "paragraph",
-			"content": []interface{}{
-				map[string]interface{}{
-					"type": "text",
-					"text": para,
-				},
-			},
-		})
-	}
-
 	doc := map[string]interface{}{
 		"type":    "doc",
 		"version": 1,
-		"content": content,
+		"content": plainTextToADFContent(text),
 	}
 
 	data, _ := json.Marshal(doc)

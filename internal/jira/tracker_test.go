@@ -173,7 +173,7 @@ func TestDescriptionToPlainText(t *testing.T) {
 					]
 				}
 			]
-		}`), "First paragraph\nSecond paragraph"},
+		}`), "First paragraph\n\nSecond paragraph"},
 	}
 
 	for _, tt := range tests {
@@ -187,7 +187,7 @@ func TestDescriptionToPlainText(t *testing.T) {
 }
 
 func TestPlainTextToADF(t *testing.T) {
-	adf := PlainTextToADF("Hello\nWorld")
+	adf := PlainTextToADF("Hello\n\nWorld")
 	if adf == nil {
 		t.Fatal("PlainTextToADF returned nil")
 	}

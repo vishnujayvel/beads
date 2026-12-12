@@ -1741,6 +1741,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd jira sync --pull` keeps the structure of Jira descriptions.** ADF
+  lists, tables, panels, blockquotes, task lists and code blocks were
+  dropped, inline formatting and heading levels were lost, and paragraphs ran
+  together. Descriptions now arrive as Markdown. bd also pushes a single
+  newline as a line break inside one paragraph, so its own text comes back
+  unchanged; a description bd pushed before this release gains a blank line
+  between its lines the next time it is pulled. (#7404)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "jira",
     srcs = [
+        "adf.go",
         "client.go",
         "fieldmapper.go",
         "refs.go",
@@ -23,6 +24,7 @@ go_library(
 go_test(
     name = "jira_test",
     srcs = [
+        "adf_test.go",
         "client_test.go",
         "refs_test.go",
         "retry_test.go",
