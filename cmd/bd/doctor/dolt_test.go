@@ -21,6 +21,7 @@ func TestRunDoltHealthChecks_DoltBackendNoServer(t *testing.T) {
 	// running, server-dependent checks should be skipped gracefully (StatusOK)
 	// instead of reporting false errors. The embedded SharedStore checks
 	// already cover data integrity.
+	unsetSuiteDoltPort(t)
 	tmpDir := t.TempDir()
 	beadsDir := filepath.Join(tmpDir, ".beads")
 	if err := os.MkdirAll(beadsDir, 0o755); err != nil {

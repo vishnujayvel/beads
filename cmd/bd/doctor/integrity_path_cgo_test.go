@@ -4,8 +4,11 @@ package doctor
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/configfile"
@@ -13,6 +16,11 @@ import (
 )
 
 func TestCheckRepoFingerprint_UsesTargetRepoOutsideCWD(t *testing.T) {
+	port := doctorTestServerPort()
+	if port == 0 {
+		t.Skip("Dolt test server not available")
+	}
+
 	outerRepo := t.TempDir()
 	targetRepo := t.TempDir()
 
@@ -24,26 +32,36 @@ func TestCheckRepoFingerprint_UsesTargetRepoOutsideCWD(t *testing.T) {
 		t.Fatalf("ComputeRepoIDForPath(targetRepo) failed: %v", err)
 	}
 
+	dbName := fmt.Sprintf("doctest_fingerprint_%d", time.Now().UnixNano())
+	t.Cleanup(func() { dropDoctorTestDatabase(dbName, port) })
 	beadsDir := filepath.Join(targetRepo, ".beads")
 	cfg := &configfile.Config{
-		Database: "dolt",
-		Backend:  configfile.BackendDolt,
+		Database:     "dolt",
+		Backend:      configfile.BackendDolt,
+		DoltDatabase: dbName,
 	}
 	if err := cfg.Save(beadsDir); err != nil {
 		t.Fatalf("failed to save config: %v", err)
 	}
+	// CheckRepoFingerprint reports "no database" without the local dolt dir.
+	if err := os.MkdirAll(filepath.Join(beadsDir, "dolt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := context.Background()
 	store, err := dolt.New(ctx, &dolt.Config{
-		Path:     filepath.Join(beadsDir, "dolt"),
-		Database: "beads",
+		Path:            t.TempDir(),
+		ServerHost:      "127.0.0.1",
+		ServerPort:      port,
+		Database:        dbName,
+		CreateIfMissing: true,
 	})
 	if err != nil {
-		t.Skipf("skipping: Dolt server not available: %v", err)
+		t.Fatalf("create %s: %v", dbName, err)
 	}
-	defer func() { _ = store.Close() }()
-
-	if err := store.SetMetadata(ctx, "repo_id", targetRepoID); err != nil {
+	err = store.SetMetadata(ctx, "repo_id", targetRepoID)
+	_ = store.Close()
+	if err != nil {
 		t.Fatalf("failed to set repo_id metadata: %v", err)
 	}
 

@@ -849,14 +849,15 @@ In mode `remote`, `bazel.yml`'s `bazel-dolt-race` job (check name
 (`dolt-server lane`) and `bazel-proxied` (`proxied-server tier`) jobs.
 `--config=dolt-race` is the union of `--config=doltserver` and
 `--config=doltserver-proxied`, with one tag filter for both tiers, plus one
-line of its own, `test:dolt-race --jobs=70` (`bazelDoltRaceJobs`); `--jobs` is
+line of its own, `test:dolt-race --jobs=71` (`bazelDoltRaceJobs`); `--jobs` is
 in no action key, so every member target's test action is unchanged (`bazel
 aquery` at the cutover: the 27 + 35 = 62 `TestRunner` actions were
 byte-identical under the member configs and the union; there were 27 + 37 =
 64 once `//cmd/bd:bd_managed_local_test` ran as 3 shards, and 33 + 37 = 70
 since `//internal/httpclient:httpclient_served_provider_test`'s 6 shards
-joined the dolt-server tier). All must fit the union's `--jobs=70` at once
-(`scripts/bazel_dolt_race_test.go`), which leaves no headroom: another test
+joined the dolt-server tier, and 34 + 37 = 71 with
+`//cmd/bd/doctor:doctor_dolt_test`). All must fit the union's `--jobs=71` at
+once (`scripts/bazel_dolt_race_test.go`), which leaves no headroom: another test
 action in either tier needs a `--jobs` or shard-count change first. One client
 waits on rbe-west for both tiers at once, so the job ends with the slower
 tier and the other tier's runner is saved.
@@ -1373,8 +1374,8 @@ Required` requires them to have run remotely and passed.
     `ubuntu-latest` (and `-n 8`) otherwise. `bazel-test`'s own
     `bazel-ci-build-artifacts` upload is no longer consumed by anything; it
     is kept for the F3.5.3 SHA256SUMS comparison and for debugging.
-  - The Dolt-backed domain, uow, tracker, doctor/fix and protocol suites
-    run only on the dolt-server lane, against hermetic `dolt sql-server`s
+  - The Dolt-backed domain, uow, tracker, doctor, doctor/fix and protocol
+    suites run only on the dolt-server lane, against hermetic `dolt sql-server`s
     started from the pinned dolt; no CI job runs them against the
     testcontainers backend (no `requires-docker` targets, no
     `--config=docker`). The Dolt server fingerprint is checked in CI on that

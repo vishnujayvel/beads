@@ -4094,7 +4094,8 @@ func TestBazelDoltJobMirrorsContainerJobs(t *testing.T) {
 
 	// The packages those jobs ran (test-domain-uow: domain/..., uow,
 	// tracker/... and doctor/fix, and the server fingerprint, whose local
-	// half testutil's target runs; contract-corpus: protocol) each need a
+	// half testutil's target runs; contract-corpus: protocol), and doctor,
+	// whose newTestDoltStore tests skip without a server, each need a
 	// dolt-server target. Every such target, checked on its own, picks the
 	// local backend and fails closed, so a broken backend fails rather than
 	// skipping into a cached pass; the ones whose TestMain owns a server also
@@ -4109,6 +4110,7 @@ func TestBazelDoltJobMirrorsContainerJobs(t *testing.T) {
 		"internal/testutil",
 		"internal/tracker",
 		"internal/tracker/conformance",
+		"cmd/bd/doctor",
 		"cmd/bd/doctor/fix",
 		"cmd/bd/protocol",
 	} {
