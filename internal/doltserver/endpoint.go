@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -242,8 +243,12 @@ func CheckEndpointTrust(beadsDir string, fileCfg *configfile.Config, host string
 	if err := validateCredentialDialTarget(host, socket); err != nil {
 		return err
 	}
+	if port <= 0 {
+		port = fileCfg.GetDoltServerPort()
+	}
 	fromPrivate := config.PrivateGetenv("BEADS_DOLT_SERVER_HOST") != "" ||
-		(fileCfg.DoltServerHost == "" && !config.IsFromProjectConfig("dolt.host"))
+		(fileCfg.DoltServerHost == "" && !config.IsFromProjectConfig("dolt.host")) ||
+		privateConfigConfirmsDoltHost(host, port)
 	if beadsDir == "" {
 		beadsDir = endpointtrust.WorkspaceKey()
 	}
@@ -253,14 +258,63 @@ func CheckEndpointTrust(beadsDir string, fileCfg *configfile.Config, host string
 			return err
 		}
 	}
-	if port <= 0 {
-		port = fileCfg.GetDoltServerPort()
-	}
 	if socket != "" && port <= 0 {
 		return nil
 	}
 	endpoint = "mysql://" + net.JoinHostPort(configfile.UnbracketHost(host), strconv.Itoa(port))
 	return endpointtrust.Check(beadsDir, "dolt-server", endpoint, fromPrivate)
+}
+
+// privateDoltHostKeys are the user-level config keys that can confirm a Dolt
+// host named by shared config: dolt_server_host is the key the trust error
+// names, dolt.host the key bd reads the host from.
+var privateDoltHostKeys = []string{"dolt_server_host", "dolt.host"}
+
+// privateConfigConfirmsDoltHost reports whether a private config source (user
+// global config.yaml or the caller's BD_* environment, never project config
+// or .beads/.env) names the same Dolt endpoint. A value may be a bare host, a
+// host:port, or a mysql:// URL; a value without a port confirms only the
+// default Dolt port, so shared config cannot move the credential to another
+// port on a confirmed host.
+func privateConfigConfirmsDoltHost(host string, port int) bool {
+	want := strings.ToLower(configfile.UnbracketHost(host))
+	if want == "" {
+		return false
+	}
+	for _, key := range privateDoltHostKeys {
+		gotHost, gotPort, ok := parseDoltHostValue(config.PrivateConfigValue(key))
+		if gotPort == 0 {
+			gotPort = configfile.DefaultDoltServerPort
+		}
+		if ok && gotHost == want && gotPort == port {
+			return true
+		}
+	}
+	return false
+}
+
+// parseDoltHostValue reads a config host value as host and optional port
+// (0 when absent). ok is false for an empty or unparseable value.
+func parseDoltHostValue(value string) (host string, port int, ok bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", 0, false
+	}
+	if strings.Contains(value, "://") {
+		u, err := url.Parse(value)
+		if err != nil || !strings.EqualFold(u.Scheme, "mysql") || u.Hostname() == "" {
+			return "", 0, false
+		}
+		value = u.Host
+	}
+	if h, p, err := net.SplitHostPort(value); err == nil {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 || h == "" {
+			return "", 0, false
+		}
+		return strings.ToLower(h), n, true
+	}
+	return strings.ToLower(configfile.UnbracketHost(value)), 0, true
 }
 
 // validateCredentialDialTarget refuses a Dolt host or socket that the trust

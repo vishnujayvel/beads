@@ -98,6 +98,7 @@ go_test(
         "//internal/config",
         "//internal/configfile",
         "//internal/doltversion",
+        "//internal/endpointtrust",
         "//internal/githooksenv",
         "//internal/lockfile",
         "//internal/storage",

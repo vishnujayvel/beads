@@ -1741,6 +1741,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A Dolt server host named in `metadata.json` can be confirmed from
+  `~/.config/bd/config.yaml`, as the refusal says.** The endpoint-trust
+  refusal told users to set `dolt_server_host` in the user config file, but
+  the check read only `BEADS_DOLT_SERVER_HOST`, so the advice did nothing. A
+  user-level `dolt_server_host` or `dolt.host` naming the same endpoint now
+  confirms it, on first use and after a pin change: `host:port` or
+  `mysql://host:port` confirms that port, and a bare host confirms only the
+  default port 3307. Project config and `.beads/.env` still never confirm it
+  (GH#8780).
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

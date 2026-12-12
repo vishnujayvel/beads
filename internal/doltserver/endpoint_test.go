@@ -13,6 +13,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/endpointtrust"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 )
 
@@ -451,6 +452,90 @@ func TestCheckEndpointTrustGatesTheServerPasswordSend(t *testing.T) {
 	}
 	if err := CheckEndpointTrust(beadsDir, nil, "other.example", 13306, ""); err == nil {
 		t.Fatal("a changed shared host must be refused after the pin")
+	}
+}
+
+// TestCheckEndpointTrustAcceptsUserConfigHostConfirmation guards GH#8780:
+// the first-use refusal tells the user to set dolt_server_host in
+// ~/.config/bd/config.yaml, so a matching value there (or in dolt.host) must
+// confirm a host metadata.json names. Project config never confirms it.
+func TestCheckEndpointTrustAcceptsUserConfigHostConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		userYAML    string
+		projectYAML string
+		projectEnv  string
+		port        int
+		wantTrusted bool
+	}{
+		{name: "dolt_server_host as the error prints it", userYAML: "dolt_server_host: mysql://dolt.example.test:3307\n", wantTrusted: true},
+		{name: "dolt_server_host bare host", userYAML: "dolt_server_host: dolt.example.test\n", wantTrusted: true},
+		{name: "bare host does not confirm another port", userYAML: "dolt_server_host: dolt.example.test\n", port: 4000},
+		{name: "host:port confirms its own port", userYAML: "dolt_server_host: dolt.example.test:4000\n", port: 4000, wantTrusted: true},
+		{name: "dolt_server_host host:port", userYAML: "dolt_server_host: DOLT.example.test:3307\n", wantTrusted: true},
+		{name: "nested dolt.host", userYAML: "dolt:\n  host: dolt.example.test\n", wantTrusted: true},
+		{name: "flat dolt.host", userYAML: "dolt.host: dolt.example.test\n", wantTrusted: true},
+		{name: "other host", userYAML: "dolt_server_host: other.example.test\n"},
+		{name: "same host other port", userYAML: "dolt_server_host: mysql://dolt.example.test:4000\n"},
+		{name: "other scheme", userYAML: "dolt_server_host: https://dolt.example.test:3307\n"},
+		{name: "project dolt_server_host", projectYAML: "dolt_server_host: dolt.example.test\n"},
+		{name: "project dolt.host", projectYAML: "dolt:\n  host: dolt.example.test\n"},
+		{name: "project .env BD_DOLT_SERVER_HOST", projectEnv: "BD_DOLT_SERVER_HOST=dolt.example.test"},
+		{name: "project .env BD_DOLT_HOST", projectEnv: "BD_DOLT_HOST=dolt.example.test"},
+		{name: "nothing set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beadsDir := endpointTestEnv(t, nil)
+			t.Setenv("BD_DOLT_SERVER_HOST", "")
+			t.Setenv("BD_DOLT_HOST", "")
+			t.Chdir(t.TempDir())
+			port := tc.port
+			if port == 0 {
+				port = configfile.DefaultDoltServerPort
+			}
+			writeEndpointMetadata(t, beadsDir, &configfile.Config{
+				DoltMode:       configfile.DoltModeServer,
+				DoltServerHost: "dolt.example.test",
+				DoltServerPort: port,
+				DoltDatabase:   "endpoint_trust",
+			})
+			if tc.userYAML != "" {
+				userDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "bd")
+				if err := os.MkdirAll(userDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(userDir, "config.yaml"), []byte(tc.userYAML), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.projectYAML != "" {
+				if err := os.WriteFile(filepath.Join(beadsDir, "config.yaml"), []byte(tc.projectYAML), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("BEADS_DIR", beadsDir)
+			if err := config.Initialize(); err != nil {
+				t.Fatalf("config.Initialize: %v", err)
+			}
+			if tc.projectEnv != "" {
+				// The same import cmd/bd's .beads/.env loader makes.
+				name, value, _ := strings.Cut(tc.projectEnv, "=")
+				t.Setenv(name, value)
+				config.MarkDotenvValue(name, value)
+			}
+
+			err := CheckEndpointTrust(beadsDir, nil, "", port, "")
+			if tc.wantTrusted {
+				if err != nil {
+					t.Fatalf("user config must confirm the host: %v", err)
+				}
+				return
+			}
+			var firstUse *endpointtrust.FirstUseError
+			if !errors.As(err, &firstUse) {
+				t.Fatalf("got %v, want a FirstUseError", err)
+			}
+		})
 	}
 }
 
