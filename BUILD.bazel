@@ -141,12 +141,14 @@ exports_files(
     visibility = ["//internal/storage/embeddeddolt:__pkg__"],
 )
 
-# //cmd/bd:bd_test: tracked git hooks (generator parity) and the formula
-# primitive fixtures.
+# //cmd/bd:bd_test: tracked git hooks (generator parity), the formula
+# primitive fixtures, and the shipped example formulas.
 filegroup(
     name = "bd_test_files",
     srcs = glob([
         ".githooks/*",
+        "examples/formulas/*.formula.json",
+        "examples/formulas/*.formula.toml",
         "examples/formulas/primitives/**",
     ]),
     visibility = ["//cmd/bd:__pkg__"],

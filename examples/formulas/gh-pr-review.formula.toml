@@ -469,7 +469,7 @@ acceptance = "Review completed for the appropriate path: easy-win approved, fix-
 id = "human-gate"
 title = "Maintainer decision for PR #{{pr_number}}"
 needs = ["review"]
-type = "human"
+labels = ["human"]
 description = """Present the review findings to the maintainer for decision.
 
 NOTE: This step is SKIPPED for easy-win PRs (they are auto-approved in

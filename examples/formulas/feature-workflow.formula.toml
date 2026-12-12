@@ -10,7 +10,7 @@ required = true
 [[steps]]
 id = "design"
 title = "Design {{feature_name}}"
-type = "human"
+labels = ["human"]
 description = "Create design document or spec. Define scope, approach, and acceptance criteria."
 
 [[steps]]
@@ -29,7 +29,7 @@ description = "Run full test suite and linter. Fix any failures before proceedin
 id = "review"
 title = "Code review"
 needs = ["test"]
-type = "human"
+labels = ["human"]
 description = "Open PR and get code review. Address feedback."
 
 [[steps]]

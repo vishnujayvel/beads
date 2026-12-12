@@ -41,5 +41,5 @@ description = "Tag the release commit. Push tag to origin."
 id = "publish"
 title = "Publish release"
 needs = ["tag"]
-type = "human"
+labels = ["human"]
 description = "Create GitHub release, publish packages, announce to users."

@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The shipped example formulas pour without a type warning (GH#5544).**
+  `feature-workflow`, `gh-issue-to-pr`, `gh-pr-review` and `release` gave five
+  steps `type = "human"`, which is not an issue type, so every pour warned
+  and flattened them to `task`. Those steps are now tasks labeled `human`,
+  so they pour clean and show in `bd human list`; the example in
+  `docs/workflows/formulas.md` uses `labels = ["human"]` too. A copy of
+  these examples in `.beads/formulas/` keeps warning until it is re-copied
+  or its `type = "human"` lines become `labels = ["human"]`.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

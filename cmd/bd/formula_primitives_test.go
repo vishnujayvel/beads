@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,12 +180,21 @@ func TestFormulaPrimitiveExamples(t *testing.T) {
 
 func primitivesDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "examples", "formulas", "primitives"))
+	dir := filepath.Join(exampleFormulasDir(t), "primitives")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("primitives dir missing: %v", err)
+	}
+	return dir
+}
+
+func exampleFormulasDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "examples", "formulas"))
 	if err != nil {
 		t.Fatalf("abs path: %v", err)
 	}
 	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("primitives dir missing: %v", err)
+		t.Fatalf("example formulas dir missing: %v", err)
 	}
 	return dir
 }
@@ -257,4 +267,62 @@ func allDeps(sg *TemplateSubgraph) []string {
 		out = append(out, d.IssueID+" -> "+d.DependsOnID+" ("+string(d.Type)+")")
 	}
 	return out
+}
+
+// TestShippedExampleFormulasPourWithoutTypeWarnings guards GH#5544: every
+// formula in examples/formulas/ must cook to built-in issue types only, so
+// pouring a shipped example never hits the unregistered-type flatten warning
+// (flattenUnregisteredIssueTypes uses the same IsBuiltIn predicate). The five
+// steps that used type = "human" carry the "human" label bd human list reads.
+func TestShippedExampleFormulasPourWithoutTypeWarnings(t *testing.T) {
+	dir := exampleFormulasDir(t)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", dir, err)
+	}
+
+	humanSteps := map[string]bool{
+		"feature-workflow.design":     true,
+		"feature-workflow.review":     true,
+		"gh-issue-to-pr.human-review": true,
+		"gh-pr-review.human-gate":     true,
+		"release.publish":             true,
+	}
+	seenHuman := map[string]bool{}
+	cooked := 0
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".formula.toml")
+		if !ok {
+			name, ok = strings.CutSuffix(e.Name(), ".formula.json")
+		}
+		if e.IsDir() || !ok {
+			continue
+		}
+		cooked++
+		t.Run(name, func(t *testing.T) {
+			sg, err := resolveAndCookFormulaWithVars(name, []string{dir}, nil)
+			if err != nil {
+				t.Fatalf("cook %q: %v", name, err)
+			}
+			for _, issue := range sg.Issues {
+				if issue.IssueType != "" && !issue.IssueType.IsBuiltIn() {
+					t.Errorf("%s has unregistered type %q; pouring the example would warn and flatten it to task", issue.ID, issue.IssueType)
+				}
+				if humanSteps[issue.ID] {
+					seenHuman[issue.ID] = true
+					if !slices.Contains(issue.Labels, "human") {
+						t.Errorf("%s labels = %v, want the human label", issue.ID, issue.Labels)
+					}
+				}
+			}
+		})
+	}
+	if cooked == 0 {
+		t.Fatalf("no example formulas found in %s", dir)
+	}
+	for id := range humanSteps {
+		if !seenHuman[id] {
+			t.Errorf("human step %s not found in the cooked examples", id)
+		}
+	}
 }

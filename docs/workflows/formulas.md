@@ -24,7 +24,7 @@ required = true
 [[steps]]
 id = "design"
 title = "Design {{feature_name}}"
-type = "human"
+labels = ["human"]
 description = "Create design document"
 
 [[steps]]
@@ -36,7 +36,7 @@ needs = ["design"]
 id = "review"
 title = "Code review"
 needs = ["implement"]
-type = "human"
+labels = ["human"]
 
 [[steps]]
 id = "merge"
@@ -62,7 +62,7 @@ needs = ["review"]
     {
       "id": "design",
       "title": "Design {{feature_name}}",
-      "type": "human"
+      "labels": ["human"]
     },
     {
       "id": "implement",
@@ -111,6 +111,10 @@ A step's `type` sets the issue type of the bead it creates: `task`
 registered in `types.custom`. At `bd mol pour` and `bd cook --persist`, a
 type that is neither built in nor registered falls back to `task` with a
 warning.
+
+`human` is not an issue type. To mark a step a person must do, set
+`labels = ["human"]` and the bead shows in `bd human list`. To hold later
+steps until a person signs off, use a `human` gate (see [Gates](#gates)).
 
 `type = "gate"` has two forms:
 
@@ -302,5 +306,5 @@ needs = ["build"]
 id = "publish"
 title = "Publish release"
 needs = ["tag"]
-type = "human"
+labels = ["human"]
 ```
