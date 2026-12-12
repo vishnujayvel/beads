@@ -646,6 +646,26 @@ func TestPullFilters_Validate(t *testing.T) {
 			filters: PullFilters{WorkItemTypes: []string{"Bug", "Bad;Type"}},
 			wantErr: true,
 		},
+		{
+			name:    "valid iteration path with parentheses",
+			filters: PullFilters{IterationPath: `MyProject\Sprint 15 (Q3 2026)`},
+			wantErr: false,
+		},
+		{
+			name:    "valid area path with parentheses",
+			filters: PullFilters{AreaPath: `MyProject\Web (Legacy)\API`},
+			wantErr: false,
+		},
+		{
+			name:    "invalid iteration path with parentheses and semicolon",
+			filters: PullFilters{IterationPath: `MyProject\Sprint (Q3);x`},
+			wantErr: true,
+		},
+		{
+			name:    "invalid work item type with parentheses",
+			filters: PullFilters{WorkItemTypes: []string{"Bug (Legacy)"}},
+			wantErr: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -904,6 +924,44 @@ func TestFetchWorkItemsSince_InvalidFilters(t *testing.T) {
 	}
 	if requestMade {
 		t.Error("no HTTP request should be made for invalid filters")
+	}
+}
+
+// GH#5095: ADO node names such as "Sprint 15 (Q3 2026)" must reach the WIQL
+// query instead of failing local validation.
+func TestFetchAllWorkItems_ParenthesizedClassificationPaths(t *testing.T) {
+	var query string
+	client, _ := setupTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/wit/wiql"):
+			body, _ := io.ReadAll(r.Body)
+			var req WIQLRequest
+			if err := json.Unmarshal(body, &req); err != nil {
+				t.Fatalf("failed to parse WIQL body: %v", err)
+			}
+			query = req.Query
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"workItems":[]}`))
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	filters := &PullFilters{
+		AreaPath:      `MyProject\Web (Legacy)`,
+		IterationPath: `MyProject\Sprint 15 (Q3 2026)`,
+	}
+	if _, err := client.FetchAllWorkItems(context.Background(), filters); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{
+		`[System.AreaPath] UNDER 'MyProject\\Web (Legacy)'`,
+		`[System.IterationPath] UNDER 'MyProject\\Sprint 15 (Q3 2026)'`,
+	} {
+		if !strings.Contains(query, want) {
+			t.Errorf("WIQL query missing %q in:\n%s", want, query)
+		}
 	}
 }
 

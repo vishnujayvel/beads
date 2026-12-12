@@ -42,8 +42,12 @@ type PullFilters struct {
 }
 
 var (
-	// areaPathPattern validates ADO area/iteration path values.
-	areaPathPattern = regexp.MustCompile(`^[a-zA-Z0-9 ._\\/-]+$`)
+	// classificationPathPattern validates ADO area/iteration path values.
+	// Parentheses are legal in ADO node names (e.g. "Sprint 15 (Q3 2026)") and
+	// inert inside the quoted WIQL literal.
+	classificationPathPattern = regexp.MustCompile(`^[a-zA-Z0-9 ._()\\/-]+$`)
+	// workItemTypePattern validates ADO work item type names.
+	workItemTypePattern = regexp.MustCompile(`^[a-zA-Z0-9 ._\\/-]+$`)
 	// statePattern validates ADO state names.
 	statePattern = regexp.MustCompile(`^[a-zA-Z0-9 _]+$`)
 	// orgPattern validates ADO organization names.
@@ -54,14 +58,14 @@ var (
 
 // Validate checks all filter values against their allowlist patterns.
 func (f *PullFilters) Validate() error {
-	if f.AreaPath != "" && !areaPathPattern.MatchString(f.AreaPath) {
-		return fmt.Errorf("invalid area path: %q (must match %s)", f.AreaPath, areaPathPattern.String())
+	if f.AreaPath != "" && !classificationPathPattern.MatchString(f.AreaPath) {
+		return fmt.Errorf("invalid area path: %q (must match %s)", f.AreaPath, classificationPathPattern.String())
 	}
-	if f.IterationPath != "" && !areaPathPattern.MatchString(f.IterationPath) {
-		return fmt.Errorf("invalid iteration path: %q", f.IterationPath)
+	if f.IterationPath != "" && !classificationPathPattern.MatchString(f.IterationPath) {
+		return fmt.Errorf("invalid iteration path: %q (must match %s)", f.IterationPath, classificationPathPattern.String())
 	}
 	for _, t := range f.WorkItemTypes {
-		if !areaPathPattern.MatchString(t) {
+		if !workItemTypePattern.MatchString(t) {
 			return fmt.Errorf("invalid work item type: %q", t)
 		}
 	}

@@ -1741,6 +1741,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd ado sync --iteration-path` and `--area-path` accept parentheses.**
+  A path such as `MyProject\Sprint 15 (Q3 2026)` failed with `invalid
+  iteration path` before any request was sent, though parentheses are legal
+  in Azure DevOps node names. Both filters (and the
+  `ado.filter.iteration_path` / `ado.filter.area_path` settings behind them)
+  now allow `(` and `)`; the iteration error names the accepted pattern as the
+  area error already did. (GH#5095)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
