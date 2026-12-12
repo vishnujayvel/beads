@@ -37,6 +37,11 @@ type installShOptions struct {
 	fail string
 	// umask, when set, is the umask install_from_release runs under.
 	umask string
+	// verify runs verify_installation after a successful install, under
+	// set -e as main does, with no host bd on PATH.
+	verify bool
+	// installDirOnPath puts the install dir on PATH for verify.
+	installDirOnPath bool
 }
 
 type installShRun struct {
@@ -193,9 +198,19 @@ exec "$INSTALL_TEST_REAL_MV" "$@"
 
 	callLog := filepath.Join(state, "calls")
 	pidFile := filepath.Join(state, "pid")
+	searchPath := os.Getenv("PATH") + ":/usr/bin:/bin"
+	verifyFlag := ""
+	if opts.verify {
+		verifyFlag = "1"
+		searchPath = pathWithoutBD(t, searchPath)
+	}
+	if opts.installDirOnPath {
+		searchPath += ":" + installDir
+	}
+	commandPath := bin + ":" + searchPath
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
-		"BEADS_TEST_COMMAND_PATH=" + bin + ":" + os.Getenv("PATH") + ":/usr/bin:/bin",
+		"BEADS_TEST_COMMAND_PATH=" + commandPath,
 		"HOME=" + t.TempDir(),
 		"TMPDIR=" + tmpRoot,
 		"LC_ALL=C",
@@ -211,6 +226,7 @@ exec "$INSTALL_TEST_REAL_MV" "$@"
 		"INSTALL_TEST_REAL_MV=" + realMV,
 		"INSTALL_TEST_FAIL=" + opts.fail,
 		"INSTALL_TEST_UMASK=" + opts.umask,
+		"INSTALL_TEST_VERIFY=" + verifyFlag,
 	}
 	for _, name := range []string{"curl", "tar", "uname", "sudo", "cp", "chmod", "mv"} {
 		requireShellCommandPath(t, bash, work, env, name, bin+"/"+name)
@@ -223,7 +239,15 @@ source "$1"
 set +e
 if [ -n "$INSTALL_TEST_UMASK" ]; then umask "$INSTALL_TEST_UMASK"; fi
 printf '%s\n' "$$" >"$2"
-install_from_release linux_amd64
+if [ -z "$INSTALL_TEST_VERIFY" ]; then
+  install_from_release linux_amd64
+  exit
+fi
+if install_from_release linux_amd64; then
+  set -e
+  verify_installation
+  echo "verify_installation returned 0"
+fi
 `
 	cmd := exec.Command(bash, "--noprofile", "--norc", "-c", driver, "install-sh-test", lib, pidFile)
 	cmd.Dir = work
@@ -271,6 +295,29 @@ install_from_release linux_amd64
 		t.Fatal(err)
 	}
 	return run
+}
+
+// pathWithoutBD drops the PATH entries that hold an executable bd. It skips
+// the test when such an entry also holds the tools install.sh needs, as with
+// a distro-packaged /usr/bin/bd.
+func pathWithoutBD(t *testing.T, path string) string {
+	t.Helper()
+	var kept []string
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" || !isExecutableFile(filepath.Join(dir, "bd")) {
+			kept = append(kept, dir)
+			continue
+		}
+		if isExecutableFile(filepath.Join(dir, "mktemp")) || isExecutableFile(filepath.Join(dir, "dirname")) {
+			t.Skipf("%s holds both bd and the tools install.sh needs", dir)
+		}
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
 }
 
 // installShTestCopy returns scripts/install.sh with its trailing `main "$@"`
@@ -486,6 +533,100 @@ func TestInstallShInstalledBinaryIsWorldExecutable(t *testing.T) {
 			}
 			run.requireBD(t, installShNewBD)
 			run.requireNoStagedLeftovers(t)
+		})
+	}
+}
+
+// TestInstallShVerifyPassesWhenInstallDirIsOffPath is #5956: a successful
+// install into a directory that is not on PATH must warn with the full path
+// and exit 0, so a `set -e` bootstrap script does not die after the install.
+func TestInstallShVerifyPassesWhenInstallDirIsOffPath(t *testing.T) {
+	run := runInstallShRelease(t, installShOptions{verify: true})
+	if run.status != 0 {
+		t.Fatalf("install + verify_installation exited %d, want 0\n%s", run.status, run.output)
+	}
+	target := filepath.Join(run.installDir, "bd")
+	for _, want := range []string{
+		"bd is installed at " + target + " but is not on this shell's PATH",
+		"new\n",
+		"run bd by its full path: " + target,
+		"verify_installation returned 0",
+	} {
+		if !strings.Contains(run.output, want) {
+			t.Fatalf("output lacks %q\n%s", want, run.output)
+		}
+	}
+	advice := strings.Index(run.output, `export PATH="$PATH:`+run.installDir+`"`)
+	if warning := strings.Index(run.output, "bd is installed at "); advice < 0 || advice > warning {
+		t.Fatalf("PATH advice for %s is not printed before the warning\n%s", run.installDir, run.output)
+	}
+	if strings.Contains(run.output, "bd was installed but is not in PATH") {
+		t.Fatalf("output still reports the install as an error\n%s", run.output)
+	}
+	run.requireBD(t, installShNewBD)
+}
+
+// TestInstallShVerifyOnPathRunsInstalledBD: with the install dir on PATH,
+// verify reports ready and runs the installed bd.
+func TestInstallShVerifyOnPathRunsInstalledBD(t *testing.T) {
+	run := runInstallShRelease(t, installShOptions{verify: true, installDirOnPath: true})
+	if run.status != 0 {
+		t.Fatalf("install + verify_installation exited %d, want 0\n%s", run.status, run.output)
+	}
+	for _, want := range []string{"bd is installed and ready!", "new\n", "verify_installation returned 0"} {
+		if !strings.Contains(run.output, want) {
+			t.Fatalf("output lacks %q\n%s", want, run.output)
+		}
+	}
+	if strings.Contains(run.output, "is not in your PATH") {
+		t.Fatalf("output warns about PATH with the install dir on PATH\n%s", run.output)
+	}
+}
+
+// TestInstallShVerifyFailsWithoutAnExecutableInstall: verify_installation
+// fails when no executable bd is at the recorded install path or on PATH.
+func TestInstallShVerifyFailsWithoutAnExecutableInstall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("scripts/install.sh is the Unix installer")
+	}
+	bash := requireHostTool(t, "bash")
+	lib := filepath.Join(t.TempDir(), "install-lib.sh")
+	if err := os.WriteFile(lib, []byte(installShTestCopy(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notRunnable := filepath.Join(t.TempDir(), "bd")
+	if err := os.WriteFile(notRunnable, []byte(installShNewBD), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, last string }{
+		{"unset", ""},
+		{"missing", filepath.Join(t.TempDir(), "bd")},
+		{"not_executable", notRunnable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := `PATH="$INSTALL_TEST_PATH"; export PATH
+source "$1"
+LAST_INSTALL_PATH="$INSTALL_TEST_LAST"
+verify_installation
+`
+			cmd := exec.Command(bash, "--noprofile", "--norc", "-c", driver, "install-sh-test", lib)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{
+				"INSTALL_TEST_PATH=" + pathWithoutBD(t, os.Getenv("PATH")+":/usr/bin:/bin"),
+				"INSTALL_TEST_LAST=" + tc.last,
+				"HOME=" + t.TempDir(),
+				"LC_ALL=C",
+				"BASH_ENV=",
+				"ENV=",
+			}
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+				t.Fatalf("verify_installation: err %v, want exit 1\n%s", err, out)
+			}
+			if !strings.Contains(string(out), "bd was installed but is not in PATH") {
+				t.Fatalf("output lacks the not-in-PATH error\n%s", out)
+			}
 		})
 	}
 }

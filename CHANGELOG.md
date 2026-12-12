@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`scripts/install.sh` exits 0 after a successful install into a directory
+  that is not on `PATH`.** On a fresh machine where `~/.local/bin` (or the Go
+  bin directory) is not yet on `PATH`, the installer put `bd` in place,
+  printed the add-to-`PATH` advice, and then failed with `bd was installed
+  but is not in PATH`, so a `set -e` bootstrap script stopped after an install
+  that worked. It now warns, prints the installed `bd`'s version and full
+  path, and exits 0. It still fails when no executable `bd` is at the install
+  path and none is on `PATH` (#5956).
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

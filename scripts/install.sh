@@ -624,6 +624,18 @@ verify_installation() {
         echo "  bd quickstart"
         echo ""
         return 0
+    elif [ -n "$LAST_INSTALL_PATH" ] && [ -x "$LAST_INSTALL_PATH" ]; then
+        # The install worked; only this shell's PATH lacks the directory.
+        # Exit 0 so `set -e` bootstrap scripts carry on (#5956).
+        log_warning "bd is installed at $LAST_INSTALL_PATH but is not on this shell's PATH"
+        echo ""
+        "$LAST_INSTALL_PATH" version 2>/dev/null || echo "bd (development build)"
+        echo ""
+        echo "Add its directory to your PATH as shown above, then restart your shell."
+        echo "Until then, run bd by its full path: $LAST_INSTALL_PATH"
+        echo "You can use either 'bd' or 'beads' to run the command."
+        echo ""
+        return 0
     else
         log_error "bd was installed but is not in PATH"
         return 1
