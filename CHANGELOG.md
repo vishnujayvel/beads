@@ -1741,6 +1741,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd init --shared-server` over an existing `.beads/` records the
+  server wiring.** Re-running init in a workspace that already had a
+  `.beads/` (for example `bd init --shared-server --reinit-local` to move an
+  embedded project onto the shared server) created the database on the
+  shared server and reported `Mode: server`, but left `metadata.json` and
+  `config.yaml` untouched, so the next `bd` command opened the old embedded
+  store or found no database. The same skip hit any re-init whose Dolt data
+  lives outside `.beads/` (an external `BEADS_DOLT_DATA_DIR`, for example).
+  The bd-discovered workspace no longer counts as a `BEADS_DIR` the caller
+  named, so init writes both files as it does on a first init. Over a kept
+  embedded `metadata.json` the re-init still needs `--recreate-missing`
+  (#4357).
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

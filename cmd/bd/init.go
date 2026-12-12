@@ -1296,10 +1296,8 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// pre-run exported for itself rather than one the caller named — the
 		// distinction beadsDirFromCaller (main.go) exists for, and the one
 		// guardInitInHomeDir keys on. So a discovered beads dir counts as
-		// explicit here and skips the git init below. Left unchanged on
-		// purpose: reconciling init's caller-intent reads (this,
-		// beadsDirFromCaller, beadsDirProvidedAtStartup) changes init well
-		// beyond the home guard and belongs in its own change.
+		// explicit here and skips the git init below. Only that git-init skip
+		// still reads it; useLocalBeads keys on beadsDirProvidedAtStartup.
 		hasExplicitBeadsDir := os.Getenv("BEADS_DIR") != ""
 
 		// Use the beadsDir computed earlier (before any directory creation)
@@ -1401,7 +1399,11 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 		// Previous logic only created .beads/ when the dolt data dir was a
 		// subdirectory of .beads/, which broke server mode with external
 		// BEADS_DOLT_DATA_DIR or BEADS_DOLT_* env vars (GH#2519).
-		useLocalBeads := !hasExplicitBeadsDir || filepath.Clean(initDBDirAbs) == filepath.Clean(beadsDirAbs)
+		//
+		// "Explicitly" means caller intent (beadsDirProvidedAtStartup): the
+		// root pre-run also exports a discovered .beads/ as BEADS_DIR, which
+		// must not skip these writes (GH#4357).
+		useLocalBeads := !beadsDirProvidedAtStartup || filepath.Clean(initDBDirAbs) == filepath.Clean(beadsDirAbs)
 
 		if useLocalBeads {
 			// Create .beads directory with owner-only permissions (0700).
