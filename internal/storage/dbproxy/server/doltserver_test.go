@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -466,6 +467,103 @@ func TestDoltServer_Stop_RunsGCWhenDatabaseSet(t *testing.T) {
 
 	require.NoError(t, s.Stop(ctx))
 	assert.False(t, s.Running(ctx))
+}
+
+// TestDoltServer_Stop_SkipsStatsGCWhenNothingWasWritten covers GH#7241: an
+// idle exit after a read-only generation must not hold proxy-child.lock
+// through DOLT_STATS_GC, while any write to any database since the last
+// shutdown stats GC still gets one.
+func TestDoltServer_Stop_SkipsStatsGCWhenNothingWasWritten(t *testing.T) {
+	bin := requireDolt(t)
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	cfg := writeConfig(t, freePort(t))
+	logPath := filepath.Join(t.TempDir(), "server.log")
+	const dbName = "gc_skip_db"
+	ctx := context.Background()
+	fingerprintPath := filepath.Join(rootDir, server.StatsGCFingerprintFileName)
+
+	// generation starts a server on rootDir, runs stmts with no default
+	// database, stops it, and reports whether Stop skipped DOLT_STATS_GC.
+	generation := func(stmts ...string) bool {
+		t.Helper()
+		before := countSkippedStatsGC(t, logPath)
+		s, err := server.NewDoltServer(bin, rootDir, cfg, logPath, 0, dbName)
+		require.NoError(t, err)
+		require.NoError(t, s.Start(ctx))
+		t.Cleanup(func() { _ = s.Stop(ctx) })
+		db, err := sql.Open("mysql", s.DSN(ctx, "", "root", ""))
+		require.NoError(t, err)
+		conn, err := db.Conn(ctx)
+		require.NoError(t, err)
+		for _, stmt := range stmts {
+			_, err := conn.ExecContext(ctx, stmt)
+			require.NoError(t, err, stmt)
+		}
+		require.NoError(t, conn.Close())
+		require.NoError(t, db.Close())
+		start := time.Now()
+		require.NoError(t, s.Stop(ctx))
+		skipped := countSkippedStatsGC(t, logPath) > before
+		t.Logf("Stop took %s (stats gc skipped=%t)", time.Since(start), skipped)
+		return skipped
+	}
+
+	assert.False(t, generation(
+		"CREATE DATABASE "+dbName,
+		"CREATE TABLE "+dbName+".t (id INT PRIMARY KEY, v VARCHAR(20))",
+		"INSERT INTO "+dbName+".t VALUES (1, 'a')",
+		"USE "+dbName,
+		"CALL DOLT_BRANCH('side')",
+	), "the first shutdown has no record, so it must run DOLT_STATS_GC")
+	require.FileExists(t, fingerprintPath)
+
+	assert.True(t, generation("SELECT * FROM "+dbName+".t", "SELECT COUNT(*) FROM "+dbName+".dolt_log"),
+		"a read-only generation must skip DOLT_STATS_GC")
+	assert.True(t, generation(), "a generation with no queries must skip DOLT_STATS_GC")
+
+	use := "USE " + dbName
+	writes := []struct {
+		name  string
+		stmts []string
+	}{
+		{"uncommitted working set write", []string{use, "UPDATE t SET v = 'b' WHERE id = 1"}},
+		{"staged change", []string{use, "INSERT INTO t VALUES (2, 'c')", "CALL DOLT_ADD('t')"}},
+		{"commit", []string{use, "CALL DOLT_COMMIT('-Am', 'c1')"}},
+		{"schema-only change", []string{use, "ALTER TABLE t ADD COLUMN w INT"}},
+		{"dolt_ignore'd table write", []string{use,
+			"INSERT INTO dolt_ignore VALUES ('scratch_%', true)",
+			"CREATE TABLE scratch_wisps (id INT PRIMARY KEY)",
+			"INSERT INTO scratch_wisps VALUES (1)"}},
+		{"other branch's working set", []string{"USE `" + dbName + "/side`", "CREATE TABLE side_t (id INT PRIMARY KEY)"}},
+		{"new branch", []string{use, "CALL DOLT_BRANCH('side2')"}},
+		{"tag", []string{use, "CALL DOLT_TAG('v1')"}},
+		{"second database", []string{"CREATE DATABASE other_db", "CREATE TABLE other_db.o (id INT PRIMARY KEY)"}},
+		{"second database write", []string{"INSERT INTO other_db.o VALUES (1)"}},
+	}
+	for _, w := range writes {
+		assert.False(t, generation(w.stmts...), "a %s must run DOLT_STATS_GC", w.name)
+		assert.True(t, generation(use, "SELECT * FROM t"),
+			"a read-only generation after the %s's stats GC must skip it", w.name)
+	}
+
+	require.NoError(t, os.WriteFile(fingerprintPath, []byte("v1 0000\n"), 0o600))
+	assert.False(t, generation(), "a record that does not match must run DOLT_STATS_GC")
+	assert.True(t, generation(), "the stats GC after a mismatch must record the state")
+
+	require.NoError(t, os.Remove(fingerprintPath))
+	assert.False(t, generation(), "a missing record must run DOLT_STATS_GC")
+}
+
+// countSkippedStatsGC counts the stats GC skip receipts in a server log.
+func countSkippedStatsGC(t *testing.T, logPath string) int {
+	t.Helper()
+	b, err := os.ReadFile(logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	require.NoError(t, err)
+	return strings.Count(string(b), "skipped shutdown dolt_stats_gc")
 }
 
 func TestDoltServer_DoubleStart_Errors(t *testing.T) {
