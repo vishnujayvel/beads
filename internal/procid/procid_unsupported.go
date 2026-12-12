@@ -16,6 +16,9 @@ import (
 // to close. Everything outside dbproxy is independent of procid, so ordinary
 // bd use on these platforms is unaffected — which matches what they had
 // before dbproxy existed (v1.1.2 shipped FreeBSD with no dbproxy at all).
+// capturePlatform is empty: this platform writes no tokens.
+const capturePlatform = ""
+
 var ErrUnsupported = fmt.Errorf("procid: process-birth identity is not implemented on %s", runtime.GOOS)
 
 // Handle exists so cross-platform callers type-check; no instance can be

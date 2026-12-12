@@ -35,6 +35,7 @@ go_test(
     name = "procid_test",
     srcs = [
         "procid_linux_test.go",
+        "procid_platform_test.go",
         "procid_test.go",
         "procid_windows_test.go",
     ],

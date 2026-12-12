@@ -14,6 +14,9 @@ import (
 
 const fallbackSignalConfirmTimeout = 2 * time.Second
 
+// capturePlatform names the operating system in the tokens Capture writes.
+const capturePlatform = "darwin"
+
 // Handle verifies before and after signaling. macOS has no pidfd equivalent
 // here, so a residual PID-reuse race remains between those operations.
 type Handle struct {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -548,6 +549,190 @@ func TestCleanupOrphanBackendRefusesRootMismatch(t *testing.T) {
 	assertHelperAlive(t, helper)
 	assert.FileExists(t, pidfile.Path(root, server.PIDFileName))
 	assert.Empty(t, quarantines(t, root, server.PIDFileName))
+}
+
+// foreignPlatformToken returns a well-formed process-birth token from an
+// operating system other than the running one (this file never builds on
+// Windows).
+func foreignPlatformToken() (procid.Token, string) {
+	return "windows-v1:133", "Windows"
+}
+
+func assertForeignPlatformRefusal(t *testing.T, err error, what, recordPath string, pid int) {
+	t.Helper()
+	require.Error(t, err)
+	_, there := foreignPlatformToken()
+	msg := err.Error()
+	assert.NotContains(t, msg, "timeout waiting for proxy")
+	assert.NotContains(t, msg, "root identity mismatch")
+	assert.Contains(t, msg, what+" record "+recordPath+" was written by bd on "+there)
+	assert.Contains(t, msg, fmt.Sprintf("(pid %d)", pid))
+	assert.Contains(t, msg, "bd on "+procid.PlatformDisplayName(runtime.GOOS)+" cannot verify")
+	assert.Contains(t, msg, "'bd dolt stop'")
+	assert.Contains(t, msg, "If no bd on "+there+" is still running for this workspace, rename "+recordPath+" to "+recordPath+".stale-<unix-timestamp>")
+}
+
+func writeForeignProxyRecord(t *testing.T, root string, helper helperProcess) pidfile.PidFile {
+	t.Helper()
+	pf := v2Record(t, root, pidfile.KindProxy, helper)
+	token, _ := foreignPlatformToken()
+	pf.Birth = string(token)
+	pf.ControlPort = 3308
+	require.NoError(t, pidfile.Write(root, PIDFileName, pf))
+	return pf
+}
+
+// gastownhall/beads#8781: a proxy started by bd on another operating system
+// that shares the workspace directory (Windows bd and WSL bd on one drive)
+// leaves a record this host cannot verify. The open fails at once with one
+// actionable message, whether or not proxy.lock looks held from here, instead
+// of polling out the open deadline, and leaves the record and the recorded
+// process alone.
+func TestForeignPlatformProxyRecordFailsFast(t *testing.T) {
+	for _, holdLock := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lock held %v", holdLock), func(t *testing.T) {
+			root := t.TempDir()
+			helper := startHelperProcess(t)
+			pf := writeForeignProxyRecord(t, root, helper)
+			if holdLock {
+				lock, err := util.TryLock(filepath.Join(root, LockFileName))
+				require.NoError(t, err)
+				defer lock.Unlock()
+			}
+			previous := ResolveExecutable
+			ResolveExecutable = spawnReachedExecutable(t, "spawn-reached")
+			t.Cleanup(func() { ResolveExecutable = previous })
+
+			start := time.Now()
+			_, err := GetCreateDatabaseProxyServerEndpoint(root, externalOpenOpts(root))
+			assert.Less(t, time.Since(start), openDeadline/2, "a foreign-platform record must not wait out the open deadline")
+			assertForeignPlatformRefusal(t, err, "proxy", pidfile.Path(root, PIDFileName), pf.Pid)
+			assert.NotContains(t, err.Error(), "spawn-reached")
+			assertHelperAlive(t, helper)
+			assert.FileExists(t, pidfile.Path(root, PIDFileName))
+			assert.Empty(t, quarantines(t, root, PIDFileName))
+		})
+	}
+}
+
+// A leftover foreign record that a same-host opener replaces between the
+// first read and the recheck is not refused: the open carries on with what
+// is there now.
+func TestForeignPlatformProxyRecordReplacedBeforeRecheckIsNotRefused(t *testing.T) {
+	root := t.TempDir()
+	helper := startHelperProcess(t)
+	writeForeignProxyRecord(t, root, helper)
+	previousHook := beforeForeignRecordRecheck
+	beforeForeignRecordRecheck = func() {
+		own := v2Record(t, root, pidfile.KindProxy, helper)
+		own.Birth += "-recycled"
+		own.ControlPort = 3308
+		require.NoError(t, pidfile.Write(root, PIDFileName, own))
+	}
+	t.Cleanup(func() { beforeForeignRecordRecheck = previousHook })
+	previous := ResolveExecutable
+	// ErrNoProxyExecutable ends the open at the spawn path without a retry.
+	ResolveExecutable = func() (string, error) { return "", ErrNoProxyExecutable }
+	t.Cleanup(func() { ResolveExecutable = previous })
+
+	_, err := GetCreateDatabaseProxyServerEndpoint(root, externalOpenOpts(root))
+	require.ErrorIs(t, err, ErrNoProxyExecutable)
+	assert.NotContains(t, err.Error(), "written by bd on")
+	assertHelperAlive(t, helper)
+}
+
+// The Windows-side half of #8781: the proxy record is this platform's (stale)
+// but the backend record was written on another operating system. The spawn
+// path refuses before it quarantines either record.
+func TestSpawnRefusesForeignPlatformBackendRecordBeforeMutating(t *testing.T) {
+	root := t.TempDir()
+	helper := startHelperProcess(t)
+	own := v2Record(t, root, pidfile.KindProxy, helper)
+	own.Birth += "-recycled"
+	own.ControlPort = 3308
+	require.NoError(t, pidfile.Write(root, PIDFileName, own))
+	backend := v2Record(t, root, pidfile.KindDoltBackend, helper)
+	token, _ := foreignPlatformToken()
+	backend.Birth = string(token)
+	backend.RootID = "path-as-the-other-host-sees-it"
+	require.NoError(t, pidfile.Write(root, server.PIDFileName, backend))
+	discovery := readAndDial(root)
+	require.Equal(t, adoptionStaleDead, discovery.status)
+
+	lock, err := util.TryLock(filepath.Join(root, LockFileName))
+	require.NoError(t, err)
+	previous := ResolveExecutable
+	ResolveExecutable = spawnReachedExecutable(t, "spawn-reached")
+	t.Cleanup(func() { ResolveExecutable = previous })
+	_, err = spawnAndHandoff(root, externalOpenOpts(root), time.Now().Add(time.Second), "", lock, discovery)
+	assertForeignPlatformRefusal(t, err, "Dolt backend", pidfile.Path(root, server.PIDFileName), backend.Pid)
+	assertHelperAlive(t, helper)
+	assert.FileExists(t, pidfile.Path(root, PIDFileName))
+	assert.FileExists(t, pidfile.Path(root, server.PIDFileName))
+	assert.Empty(t, quarantines(t, root, PIDFileName))
+	assert.Empty(t, quarantines(t, root, server.PIDFileName))
+}
+
+// foreignPlatformRecord only reports a v2 record this host could not adopt
+// whose token names another operating system.
+func TestForeignPlatformRecordClassification(t *testing.T) {
+	root := t.TempDir()
+	helper := startHelperProcess(t)
+	pf := v2Record(t, root, pidfile.KindProxy, helper)
+	pf.Birth += "-recycled"
+	pf.ControlPort = 3308
+	require.NoError(t, pidfile.Write(root, PIDFileName, pf))
+	got := readAndDial(root)
+	require.Equal(t, adoptionStaleDead, got.status)
+	assert.Empty(t, foreignPlatformRecord(got), "own-platform token")
+
+	token, _ := foreignPlatformToken()
+	pf.Birth = string(token)
+	require.NoError(t, pidfile.Write(root, PIDFileName, pf))
+	got = readAndDial(root)
+	require.Equal(t, adoptionStaleDead, got.status)
+	assert.Equal(t, "windows", foreignPlatformRecord(got))
+
+	for _, status := range []adoptionStatus{adoptionLegacy, adoptionMalformed, adoptionNoRecord, adoptionIOErr, adoptionAdopted} {
+		assert.Empty(t, foreignPlatformRecord(adoptionResult{status: status, pidfile: &pf}), status.String())
+	}
+}
+
+// An orphaned Dolt backend record written on another operating system is
+// refused with the same message, ahead of the root identity mismatch its
+// host-specific path would otherwise report, and is never quarantined.
+func TestCleanupOrphanBackendRefusesForeignPlatformRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rootID string
+	}{
+		// Windows and WSL: C:\x and /mnt/c/x hash to different root ids.
+		{name: "different root path", rootID: "path-as-the-other-host-sees-it"},
+		// One path on both sides, such as a macOS host and a Linux container
+		// mounting the same directory.
+		{name: "same root path on both platforms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			helper := startHelperProcess(t)
+			pf := v2Record(t, root, pidfile.KindDoltBackend, helper)
+			token, _ := foreignPlatformToken()
+			pf.Birth = string(token)
+			if tc.rootID != "" {
+				pf.RootID = tc.rootID
+			}
+			require.NoError(t, pidfile.Write(root, server.PIDFileName, pf))
+
+			proxyLock, err := util.TryLock(filepath.Join(root, LockFileName))
+			require.NoError(t, err)
+			defer proxyLock.Unlock()
+			err = cleanupOrphanBackend(root)
+			assertForeignPlatformRefusal(t, err, "Dolt backend", pidfile.Path(root, server.PIDFileName), pf.Pid)
+			assertHelperAlive(t, helper)
+			assert.FileExists(t, pidfile.Path(root, server.PIDFileName))
+			assert.Empty(t, quarantines(t, root, server.PIDFileName))
+		})
+	}
 }
 
 func TestCleanupOrphanBackendLegacyRecords(t *testing.T) {

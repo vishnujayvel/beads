@@ -27,6 +27,9 @@ var errProcessExited = errors.New("procid: process has exited")
 // (STILL_ACTIVE, 259).
 const stillActive = 259
 
+// capturePlatform names the operating system in the tokens Capture writes.
+const capturePlatform = "windows"
+
 func Capture(pid int) (Token, error) {
 	process, err := openProcess(pid, windows.PROCESS_QUERY_LIMITED_INFORMATION)
 	if err != nil {
