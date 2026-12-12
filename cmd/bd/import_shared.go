@@ -1323,6 +1323,23 @@ type memoryRecord struct {
 	Value string `json:"value"`
 }
 
+// decodeMemoryRecord reads one "_type":"memory" JSONL line. keep is false when
+// the key is empty or the value is missing or null; a non-string value is an
+// error. "" is a stored memory: bd recall reports it found (GH#6189).
+func decodeMemoryRecord(line []byte) (rec memoryRecord, keep bool, err error) {
+	var wire struct {
+		Key   string  `json:"key"`
+		Value *string `json:"value"`
+	}
+	if err := json.Unmarshal(line, &wire); err != nil {
+		return memoryRecord{}, false, err
+	}
+	if wire.Key == "" || wire.Value == nil {
+		return memoryRecord{}, false, nil
+	}
+	return memoryRecord{Type: "memory", Key: wire.Key, Value: *wire.Value}, true, nil
+}
+
 // importFromLocalJSONL imports issues (and memories) from a local JSONL file on disk
 // into the Dolt store. Returns the number of issues imported and any error.
 // This is a convenience wrapper around importFromLocalJSONLFull.
@@ -1379,11 +1396,11 @@ func parseJSONLFile(path string) ([]*types.Issue, map[string]string, error) {
 		if rawType, ok := peek["_type"]; ok {
 			var typeStr string
 			if err := json.Unmarshal(rawType, &typeStr); err == nil && typeStr == "memory" {
-				var mem memoryRecord
-				if err := json.Unmarshal([]byte(line), &mem); err != nil {
+				mem, keep, err := decodeMemoryRecord([]byte(line))
+				if err != nil {
 					return nil, nil, fmt.Errorf("failed to parse memory record: %w", err)
 				}
-				if mem.Key != "" && mem.Value != "" {
+				if keep {
 					configEntries[kvPrefix+memoryPrefix+mem.Key] = mem.Value
 				}
 				continue

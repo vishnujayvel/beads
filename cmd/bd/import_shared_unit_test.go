@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1042,4 +1043,62 @@ func TestAssembleImportResultDedupesRetiredRowsAndDropsTheirUpdates(t *testing.T
 	if !slices.Equal(result.ImportedIDs, []string{"bd-kept", "bd-new"}) || result.Created != 2 {
 		t.Errorf("Created = %d, ImportedIDs = %v; want 2, [bd-kept bd-new]", result.Created, result.ImportedIDs)
 	}
+}
+
+// TestImportParsersKeepEmptyMemoryValues guards GH#6189: bd export writes a
+// memory stored as "" as {"value":""}, and both JSONL readers must import it.
+func TestImportParsersKeepEmptyMemoryValues(t *testing.T) {
+	lines := []string{
+		`{"_type":"memory","key":"blank","value":""}`,
+		`{"_type":"memory","key":"full","value":"kept"}`,
+		`{"_type":"memory","key":"no-value"}`,
+		`{"_type":"memory","key":"null-value","value":null}`,
+		`{"_type":"memory","key":"","value":"no key"}`,
+		`{"_type":"memory","value":"missing key"}`,
+	}
+	content := strings.Join(lines, "\n") + "\n"
+	want := map[string]string{"blank": "", "full": "kept"}
+
+	t.Run("parse_import_records", func(t *testing.T) {
+		_, memories, err := parseImportRecords(strings.NewReader(content))
+		if err != nil {
+			t.Fatalf("parseImportRecords: %v", err)
+		}
+		got := map[string]string{}
+		for _, mem := range memories {
+			got[mem.Key] = mem.Value
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("memories = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("parse_jsonl_file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "issues.jsonl")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, entries, err := parseJSONLFile(path)
+		if err != nil {
+			t.Fatalf("parseJSONLFile: %v", err)
+		}
+		got := map[string]string{}
+		for key, value := range entries {
+			userKey, ok := strings.CutPrefix(key, kvPrefix+memoryPrefix)
+			if !ok {
+				t.Fatalf("config entry %q is not a memory key", key)
+			}
+			got[userKey] = value
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("memories = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("non_string_value_errors", func(t *testing.T) {
+		_, _, err := parseImportRecords(strings.NewReader(`{"_type":"memory","key":"k","value":5}` + "\n"))
+		if err == nil || !strings.Contains(err.Error(), "failed to parse memory record") {
+			t.Errorf("err = %v, want a memory record parse error", err)
+		}
+	})
 }

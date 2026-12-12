@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd import` keeps a memory whose value is empty.** `bd export
+  --include-memories` writes a memory stored as `""` as
+  `{"_type":"memory","key":"k","value":""}`, and `bd recall` reports such a
+  key as found, but `bd import`, `bd init --from-jsonl`, `bd bootstrap` and
+  the automatic import of an issues file dropped the record, so the memory
+  did not survive a round trip and the import report undercounted it. They now import it as an empty memory.
+  A memory record with no key, or with no `value` or a `null` one, is still
+  skipped. (#6189)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got
