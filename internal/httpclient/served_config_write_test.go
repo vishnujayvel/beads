@@ -6,21 +6,28 @@
 package httpclient
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/backend/conformance"
+	"github.com/steveyegge/beads/internal/httpclient/wire"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/issueops"
 )
 
-// The three claims about the config WRITE half that the shared contract cannot
-// make, because each of them is about something only THIS leg has: an operation
-// that redacts its own answer, an operation that bounds a value the role does
-// not, and a PUT whose second call must not be short-circuited.
+// The claims about the config WRITE half that the shared contract cannot make,
+// because each of them is about something only THIS leg has: an operation that
+// redacts its own answer, an operation that bounds a value the role does not, a
+// PUT whose second call must not be short-circuited, and a server that refuses
+// a config.yaml-only key to a caller that never ran this client.
 //
 // They are here rather than in the unit tier because each needs a real server:
 // the redaction predicate, the two edge bounds and the write-through are all the
@@ -108,7 +115,10 @@ func TestServedConfigWriteAnswersTheReadThatFollowsIt(t *testing.T) {
 
 	// A config.yaml-only key is REFUSED, not withheld (#7559): this table is
 	// replicated by bd dolt push, so a tracker secret must never become a row.
-	// Read RAW afterwards, past the wire, so a refusal that still wrote fails.
+	// This arm pins the CLIENT-side guard (roles_aux.go), which refuses before
+	// the dial; the server's own refusal of the same request is
+	// TestServedConfigRawPutRefusesYamlOnlyKeys. Read RAW afterwards, past the
+	// wire, so a refusal that still wrote fails.
 	const yamlOnlyKey = "notion.token"
 	if _, err := settings.SetSetting(ctx, issueops.SetSettingRequest{Key: yamlOnlyKey, Value: secret}); !errors.Is(err, issueops.ErrValidation) {
 		t.Errorf("SetSetting(%s) = %v, want ErrValidation: a config.yaml-only key is never stored here", yamlOnlyKey, err)
@@ -128,6 +138,100 @@ func TestServedConfigWriteAnswersTheReadThatFollowsIt(t *testing.T) {
 	if stored, err := e.reference.GetConfig(ctx, yamlOnlyKey); err != nil || stored != "" {
 		t.Errorf("after UnsetSetting the workspace still holds (%q, %v) under %s, want no row", stored, err, yamlOnlyKey)
 	}
+}
+
+// TestServedConfigRawPutRefusesYamlOnlyKeys is the #7559 proof of concept as
+// it was reported: a raw HTTP PUT that never passes through this package's
+// client, sent to a real served role. The client refuses these keys before the
+// dial, so the arm above cannot see whether the SERVER would store them for a
+// caller that skips the client (curl, an older bd, another language).
+//
+// Each key is checked three ways: a 400, a body that does not repeat the value,
+// and the reference store read RAW afterwards. The prefix-only key is matched
+// by IsYamlOnlyKey's prefix list and not its exact list, and the seeded legacy
+// row shows a refused write leaves an existing row as it was.
+func TestServedConfigRawPutRefusesYamlOnlyKeys(t *testing.T) {
+	e := newServedEnv(t, "hcfgw4")
+	ctx := t.Context()
+
+	const legacy = "legacy-routing-row"
+	if err := e.setConfig(ctx, "routing.default", legacy); err != nil {
+		t.Fatalf("seed a legacy routing.default row on the reference store: %v", err)
+	}
+
+	for _, tc := range []struct {
+		key, value, want string
+	}{
+		{key: "github.token", value: "ghp-SENTINEL-8403", want: ""},
+		{key: "routing.default", value: "SENTINEL-8403-routing", want: legacy},  // exact list
+		{key: "federation.hcfgw4-url", value: "SENTINEL-8403-prefix", want: ""}, // prefix list only
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			status, body := servedRawPutSetting(t, e, tc.key, tc.value)
+			if status != http.StatusBadRequest {
+				t.Errorf("raw PUT %s = HTTP %d, want 400: %s", tc.key, status, body)
+			}
+			// Tie the 400 to the #7559 rule rather than to any earlier refusal.
+			var problem struct {
+				Code   string `json:"code"`
+				Detail string `json:"detail"`
+			}
+			if err := json.Unmarshal([]byte(body), &problem); err != nil {
+				t.Errorf("decode the raw PUT %s answer: %v: %s", tc.key, err, body)
+			}
+			if problem.Code != "invalid_argument" {
+				t.Errorf("raw PUT %s answered code %q, want invalid_argument: %s", tc.key, problem.Code, body)
+			}
+			for _, want := range []string{tc.key, "config.yaml"} {
+				if !strings.Contains(problem.Detail, want) {
+					t.Errorf("raw PUT %s detail %q does not name %q", tc.key, problem.Detail, want)
+				}
+			}
+			if strings.Contains(body, tc.value) {
+				t.Errorf("raw PUT %s answered with the submitted value: %s", tc.key, body)
+			}
+			stored, err := e.reference.GetConfig(ctx, tc.key)
+			if err != nil {
+				t.Fatalf("read %s back from the reference store: %v", tc.key, err)
+			}
+			if stored != tc.want {
+				t.Errorf("after the raw PUT the workspace holds %q under %s, want %q", stored, tc.key, tc.want)
+			}
+		})
+	}
+}
+
+// servedRawPutTimeout bounds one raw PUT, so a wedged server fails the case
+// instead of hanging it.
+const servedRawPutTimeout = wire.DefaultTimeout
+
+// servedRawPutSetting sends PUT /v0/beads/config/{key} with a plain
+// http.Client, so nothing in this package's client can refuse it first. The
+// v0 path is right under either tier protocol: under BDP the server answers
+// both (servedServerConfig).
+func servedRawPutSetting(t *testing.T, e *servedEnv, key, value string) (int, string) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{"value": value})
+	if err != nil {
+		t.Fatalf("encode the PUT body: %v", err)
+	}
+	target := *e.base
+	target.Path = strings.TrimSuffix(target.Path, "/") + "/v0/beads/config/" + url.PathEscape(key)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, target.String(), bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("build PUT %s: %v", target.String(), err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: servedRawPutTimeout}).Do(req)
+	if err != nil {
+		t.Fatalf("PUT %s: %v", target.String(), err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read PUT %s: %v", target.String(), err)
+	}
+	return resp.StatusCode, string(body)
 }
 
 // TestServedConfigSetTwiceReachesTheRoleBothTimes pins that this client adds no
