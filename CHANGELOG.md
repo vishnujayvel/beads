@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`dolt.local-only` silences the "no Dolt remote configured" warning on
+  JSONL import and export (GH#5097).** On a project with no Dolt remote and a git origin,
+  every branch checkout, pull and JSONL export printed three lines telling
+  the user to run `bd dolt remote add origin ...`, a command that
+  `dolt.local-only=true` refuses. A project that set the key has declined
+  a remote, so the post-checkout and post-merge imports and the pre-commit
+  and auto exports now run without the warning. Projects without the key
+  still see it.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

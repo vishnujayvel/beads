@@ -3,11 +3,13 @@ package main
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/steveyegge/beads/internal/config"
+	"github.com/steveyegge/beads/internal/testutil"
 )
 
 // TestImportJSONLForSync_GuardClauses exercises the early-return paths so
@@ -160,5 +162,51 @@ func TestRunPostCheckoutHook_FileModeSkipsImport(t *testing.T) {
 	// Short args (legacy git versions): treat as no-op.
 	if exit := runPostCheckoutHook([]string{}); exit != 0 {
 		t.Errorf("empty-args post-checkout returned %d, want 0", exit)
+	}
+}
+
+// TestWarnJSONLWithoutDoltRemote_LocalOnlyIsSilent guards GH#5097: a project
+// that set dolt.local-only has declined a Dolt remote, so the JSONL import and
+// export paths must not tell it to add one on every checkout, pull or write.
+func TestWarnJSONLWithoutDoltRemote_LocalOnlyIsSilent(t *testing.T) {
+	tmp := newGitRepo(t)
+	cmd := exec.Command("git", "remote", "add", "origin", "https://example.com/acme/repo.git")
+	cmd.Dir = tmp
+	cmd.Env = testutil.WithoutGitRepoLocationEnv(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v\n%s", err, out)
+	}
+	t.Chdir(tmp)
+
+	cases := []struct {
+		name      string
+		localOnly bool
+		wantWarn  bool
+	}{
+		{name: "no remote warns", localOnly: false, wantWarn: true},
+		{name: "local-only is silent", localOnly: true, wantWarn: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			initConfigForTest(t)
+			config.Set("no-git-ops", false)
+			config.Set("sync.remote", "")
+			config.Set("sync.git-remote", "")
+			config.Set("dolt.local-only", tc.localOnly)
+
+			stderr := captureHookStderr(t, func() {
+				warnJSONLWithoutDoltRemote("post-checkout JSONL import")
+			})
+			gotWarn := strings.Contains(stderr, "no Dolt remote configured")
+			if gotWarn != tc.wantWarn {
+				t.Fatalf("warned = %v, want %v; stderr:\n%s", gotWarn, tc.wantWarn, stderr)
+			}
+			if tc.wantWarn && !strings.Contains(stderr, "bd dolt remote add origin") {
+				t.Fatalf("warning lost its repair line; stderr:\n%s", stderr)
+			}
+			if !tc.wantWarn && stderr != "" {
+				t.Fatalf("local-only printed output; stderr:\n%s", stderr)
+			}
+		})
 	}
 }

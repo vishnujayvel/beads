@@ -2524,8 +2524,11 @@ func importJSONLForSync(reason string) {
 	fmt.Fprintf(os.Stderr, "beads: %s import warning: %v\n%s", reason, err, out)
 }
 
+// warnJSONLWithoutDoltRemote tells a git project with no Dolt remote that its
+// JSONL is an export, not sync. It is silent under no-git-ops and under
+// dolt.local-only, whose repair (bd dolt remote add) refuses.
 func warnJSONLWithoutDoltRemote(reason string) {
-	if config.GetBool("no-git-ops") || resolveSyncRemote() != "" || !isGitRepo() {
+	if config.GetBool("no-git-ops") || isDoltLocalOnly() || resolveSyncRemote() != "" || !isGitRepo() {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "beads: %s warning: no Dolt remote configured.\n", reason)
