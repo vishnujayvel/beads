@@ -1741,6 +1741,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A proxied-server workspace whose proxy was started by bd on another
+  operating system now fails at once with one message** (#8781). With one
+  workspace driven from both Windows bd and WSL bd, WSL bd waited out the
+  15-second open deadline and reported `timeout waiting for proxy` while a
+  Windows proxy's record was in place, and Windows bd moved the WSL proxy's
+  record aside, then refused its backend record with a root identity
+  mismatch and told the user to rename the pid file by hand. bd now reads
+  the operating system from a record's process-birth token and, when it is
+  not its own, refuses before it changes anything, whether or not
+  `proxy.lock` looks held: the message names the record, the platform that
+  wrote it and the pid, and says to run bd from that platform, stop the
+  proxy there with `bd dolt stop`, or, when no bd there still runs for the
+  workspace, rename the record to `<record>.stale-<unix-timestamp>`. bd does
+  not quarantine such a record or signal its process on the open path.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

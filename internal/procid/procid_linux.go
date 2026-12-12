@@ -16,6 +16,9 @@ import (
 
 const fallbackSignalConfirmTimeout = 2 * time.Second
 
+// capturePlatform names the operating system in the tokens Capture writes.
+const capturePlatform = "linux"
+
 var (
 	bootIDPath = "/proc/sys/kernel/random/boot_id"
 	pidfdOpen  = unix.PidfdOpen

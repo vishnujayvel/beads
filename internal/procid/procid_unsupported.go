@@ -18,6 +18,9 @@ import (
 // before dbproxy existed (v1.1.2 shipped FreeBSD with no dbproxy at all).
 var ErrUnsupported = fmt.Errorf("procid: process-birth identity is not implemented on %s", runtime.GOOS)
 
+// capturePlatform is empty: this platform writes no tokens.
+const capturePlatform = ""
+
 // Handle exists so cross-platform callers type-check; no instance can be
 // constructed because Open always fails.
 type Handle struct{}

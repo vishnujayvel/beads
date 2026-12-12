@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -151,6 +152,11 @@ var stopEpochSequence atomic.Uint64
 // release-lock-before-exec scheduling window. Production leaves it as a no-op.
 var beforeProxyChildStart = func() {}
 
+// beforeForeignRecordRecheck is a test hook between reading a foreign-platform
+// proxy record and confirming it is still in place. Production leaves it as a
+// no-op.
+var beforeForeignRecordRecheck = func() {}
+
 type adoptionStatus uint8
 
 const (
@@ -274,6 +280,22 @@ func GetCreateDatabaseProxyServerEndpoint(rootDir string, opts OpenOpts) (Endpoi
 			return Endpoint{}, fmt.Errorf("discover proxy from %s: %w", pidfile.Path(rootDir, PIDFileName), discovery.err)
 		}
 
+		if platform := foreignPlatformRecord(discovery); platform != "" {
+			// Best-effort: refuse only a record still in place, in case bd on
+			// the other platform is replacing it right now.
+			beforeForeignRecordRecheck()
+			again := readAndDial(rootDir)
+			if again.pidfile != nil && *again.pidfile == *discovery.pidfile {
+				return Endpoint{}, foreignPlatformProcessError("proxy", pidfile.Path(rootDir, PIDFileName), discovery.pidfile.Pid, platform)
+			}
+			select {
+			case <-timeout.C:
+				return Endpoint{}, fmt.Errorf("timeout waiting for proxy on %s", rootDir)
+			case <-poll.C:
+			}
+			continue
+		}
+
 		lock, err := util.TryLock(filepath.Join(rootDir, LockFileName))
 		switch {
 		case err == nil:
@@ -312,7 +334,8 @@ func GetCreateDatabaseProxyServerEndpoint(rootDir string, opts OpenOpts) (Endpoi
 				registerDataAddress(rootDir, ep)
 				return ep, nil
 			}
-			if errors.Is(lastSpawnErr, errStartInterrupted) || errors.Is(lastSpawnErr, ErrNoProxyExecutable) {
+			if errors.Is(lastSpawnErr, errStartInterrupted) || errors.Is(lastSpawnErr, ErrNoProxyExecutable) ||
+				errors.Is(lastSpawnErr, errForeignPlatformRecord) {
 				return Endpoint{}, lastSpawnErr
 			}
 		case !lockfile.IsLocked(err):
@@ -356,6 +379,61 @@ func isPreMACIdentRefusal(discovery adoptionResult) bool {
 		discovery.pidfile != nil &&
 		discovery.pidfile.ControlProto < pidfile.ControlProtoIdentMAC
 }
+
+// foreignPlatformRecord returns the operating system that wrote a v2 record
+// this host could not adopt, when that is not this host's. Such a record
+// names a process this host can neither verify nor stop, and proxy.lock is
+// not evidence either way across that boundary (gastownhall/beads#8781).
+func foreignPlatformRecord(discovery adoptionResult) string {
+	switch discovery.status {
+	case adoptionStaleDead, adoptionIdentityMismatch, adoptionUnverifiable:
+	default:
+		return ""
+	}
+	if discovery.pidfile == nil {
+		return ""
+	}
+	return procid.ForeignPlatform(procid.Token(discovery.pidfile.Birth))
+}
+
+// refuseForeignPlatformRecords fails before spawnAndHandoff mutates anything
+// when the proxy record it was handed, or the backend record it would clean
+// up, was written on another operating system.
+func refuseForeignPlatformRecords(rootDir string, discovery adoptionResult) error {
+	if platform := foreignPlatformRecord(discovery); platform != "" {
+		return foreignPlatformProcessError("proxy", pidfile.Path(rootDir, PIDFileName), discovery.pidfile.Pid, platform)
+	}
+	pf, err := pidfile.Read(rootDir, server.PIDFileName)
+	if err != nil || pf == nil {
+		return nil // cleanupOrphanBackend reports unreadable records
+	}
+	if platform := procid.ForeignPlatform(procid.Token(pf.Birth)); platform != "" {
+		return foreignPlatformProcessError("Dolt backend", pidfile.Path(rootDir, server.PIDFileName), pf.Pid, platform)
+	}
+	return nil
+}
+
+// errForeignPlatformRecord marks a refusal of a record written on another
+// operating system. It is terminal: retrying cannot change the answer.
+var errForeignPlatformRecord = errors.New("record written by bd on another operating system")
+
+// foreignPlatformProcessError is the one refusal for a record written by bd
+// on another operating system that shares this workspace directory.
+func foreignPlatformProcessError(what, recordPath string, pid int, platform string) error {
+	there := procid.PlatformDisplayName(platform)
+	return &foreignPlatformError{msg: fmt.Sprintf(
+		"%s record %s was written by bd on %s (pid %d), and bd on %s cannot verify, use or stop that process; "+
+			"run bd for this workspace from %s, or stop it there with 'bd dolt stop' and retry. "+
+			"If no bd on %s is still running for this workspace, rename %s to %s.stale-<unix-timestamp> and retry",
+		what, recordPath, there, pid, procid.PlatformDisplayName(runtime.GOOS), there, there, recordPath, recordPath,
+	)}
+}
+
+type foreignPlatformError struct{ msg string }
+
+func (e *foreignPlatformError) Error() string { return e.msg }
+
+func (e *foreignPlatformError) Unwrap() error { return errForeignPlatformRecord }
 
 func adoptedEndpoint(rootDir, want string, discovery adoptionResult) (Endpoint, error) {
 	if want != "" && discovery.pidfile.UpstreamID != "" && discovery.pidfile.UpstreamID != want {
@@ -425,6 +503,10 @@ func spawnAndHandoff(
 	}
 	if currentEpoch != stopEpoch {
 		return Endpoint{}, fmt.Errorf("%w for %s", errStartInterrupted, rootDir)
+	}
+
+	if err := refuseForeignPlatformRecords(rootDir, discovery); err != nil {
+		return Endpoint{}, err
 	}
 
 	// Resolve the executable before anything is mutated: a library host with
@@ -927,6 +1009,11 @@ func cleanupOrphanBackend(rootDir string) error {
 				LiveEstablished: live,
 			},
 		)
+	}
+	// refuseForeignPlatformRecords checked this record already; this covers a
+	// record written after that check.
+	if platform := procid.ForeignPlatform(procid.Token(pf.Birth)); platform != "" {
+		return foreignPlatformProcessError("Dolt backend", recordPath, pf.Pid, platform)
 	}
 	expectedRootID, err := identity.RootID(rootDir)
 	if err != nil {
