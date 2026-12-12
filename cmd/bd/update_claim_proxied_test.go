@@ -227,6 +227,12 @@ func TestProxiedClaimReportsAMissingIssue(t *testing.T) {
 	if !strings.Contains(stderr, "Issue bd-404 not found") {
 		t.Errorf("stderr = %q, want the not-found line", stderr)
 	}
+	if fail.Hint != showNotFoundHint("bd-404") {
+		t.Errorf("fail.Hint = %q, want bd show's miss hint %q", fail.Hint, showNotFoundHint("bd-404"))
+	}
+	if !strings.Contains(stderr, "Hint: ") || !strings.Contains(stderr, "bd history bd-404") {
+		t.Errorf("stderr = %q, want bd show's Hint line naming 'bd history bd-404'", stderr)
+	}
 	if p.lifecycle.request.IssueID != "" {
 		t.Error("a missing issue still reached the contract")
 	}

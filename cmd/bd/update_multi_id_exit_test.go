@@ -246,3 +246,80 @@ func TestMultiIDUpdateAllGoodPathUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// TestMultiIDUpdateUnknownIDCarriesShowHint pins gastownhall/beads#7286
+// finding 2: an id bd update cannot resolve gets the hint bd show prints for
+// the same miss, as a stderr "Hint:" line and as the failed entry's "hint" in
+// the --json report. A failure that is not a miss carries no hint.
+func TestMultiIDUpdateUnknownIDCarriesShowHint(t *testing.T) {
+	bd, dir := setupMultiIDUpdateDB(t)
+	id := createMultiIDUpdateIssue(t, bd, dir, "guarded issue")
+
+	t.Run("text", func(t *testing.T) {
+		_, stderr, code := runBDMultiID(t, bd, dir, "update", bogusMultiIDUpdateID, "--priority", "0")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		want := "Hint: " + showNotFoundHint(bogusMultiIDUpdateID) + "\n"
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks bd show's hint line %q:\n%s", want, stderr)
+		}
+	})
+
+	t.Run("foreign_prefix", func(t *testing.T) {
+		const foreign = "other-abc"
+		_, showErr, _ := runBDMultiID(t, bd, dir, "show", foreign)
+		_, stderr, code := runBDMultiID(t, bd, dir, "update", foreign, "--priority", "0")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		showHint := hintLine(showErr)
+		if !strings.Contains(showHint, `prefix "other"`) {
+			t.Fatalf("bd show printed no foreign-prefix hint:\n%s", showErr)
+		}
+		if got := hintLine(stderr); got != showHint {
+			t.Errorf("update hint = %q, want bd show's %q", got, showHint)
+		}
+	})
+
+	t.Run("json", func(t *testing.T) {
+		_, stderr, code := runBDMultiID(t, bd, dir, "update", id, bogusMultiIDUpdateID,
+			"--if-assignee", "nobody", "--priority", "0", "--json")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		lines := strings.Split(strings.TrimSpace(stderr), "\n")
+		var report struct {
+			Failed []map[string]any `json:"failed"`
+		}
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &report); err != nil {
+			t.Fatalf("last stderr line is not the JSON failure report: %v\nstderr:\n%s", err, stderr)
+		}
+		hints := map[string]any{}
+		for _, f := range report.Failed {
+			hints[f["id"].(string)] = f["hint"]
+		}
+		if len(hints) != 2 {
+			t.Fatalf("failed = %v, want entries for %s and %s", report.Failed, id, bogusMultiIDUpdateID)
+		}
+		if got := hints[bogusMultiIDUpdateID]; got != showNotFoundHint(bogusMultiIDUpdateID) {
+			t.Errorf("hint for %s = %v, want %q", bogusMultiIDUpdateID, got, showNotFoundHint(bogusMultiIDUpdateID))
+		}
+		if got, ok := hints[id]; !ok || got != nil {
+			t.Errorf("guard-mismatch entry for %s has hint %v, want none", id, got)
+		}
+		if n := strings.Count(stderr, "Hint: "); n != 1 {
+			t.Errorf("stderr has %d Hint lines, want 1 (the miss only):\n%s", n, stderr)
+		}
+	})
+}
+
+// hintLine returns the first "Hint: " line of out, or "".
+func hintLine(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "Hint: ") {
+			return line
+		}
+	}
+	return ""
+}

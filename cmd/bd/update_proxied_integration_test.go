@@ -885,6 +885,10 @@ func TestProxiedServerUpdate2B(t *testing.T) {
 			!strings.Contains(strings.ToLower(out), "error") {
 			t.Errorf("expected a not-found / error message, got: %s", out)
 		}
+		// gastownhall/beads#7286: the same hint bd show prints for this miss.
+		if !strings.Contains(out, "Hint: "+showNotFoundHint("unx-doesnotexist")) {
+			t.Errorf("expected bd show's not-found hint, got: %s", out)
+		}
 	})
 
 	t.Run("update_invalid_priority", func(t *testing.T) {

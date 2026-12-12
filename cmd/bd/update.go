@@ -499,7 +499,7 @@ pointless).`,
 		}
 		for _, id := range args {
 			// Resolve and get issue with routing (e.g., gt-xyz routes to another rig)
-			result, err := resolveAndGetIssueForMutation(ctx, store, id)
+			result, routedSearched, err := resolveAndGetIssueWithRoutingScope(ctx, store, id, true)
 			if err != nil {
 				if result != nil {
 					result.Close()
@@ -512,7 +512,11 @@ pointless).`,
 					return reported
 				}
 				fmt.Fprintf(os.Stderr, "Error resolving %s: %s\n", id, remedy.PrintedMessage(err))
-				recordFailure(id, fmt.Sprintf("resolving issue: %v", err))
+				hint := ""
+				if isNotFoundErr(err) {
+					hint = printUpdateNotFoundHint(showNotFoundHintIn(ctx, missHintConfigReader(store), resolveCommandBeadsDir(dbPath), id, routedSearched))
+				}
+				failures = append(failures, updateIDFailure{ID: id, Error: fmt.Sprintf("resolving issue: %v", err), Hint: hint})
 				continue
 			}
 			if result == nil || result.Issue == nil {
@@ -520,7 +524,8 @@ pointless).`,
 					result.Close()
 				}
 				fmt.Fprintf(os.Stderr, "Issue %s not found\n", id)
-				recordFailure(id, "issue not found")
+				hint := printUpdateNotFoundHint(showNotFoundHintIn(ctx, missHintConfigReader(store), resolveCommandBeadsDir(dbPath), id, routedSearched))
+				failures = append(failures, updateIDFailure{ID: id, Error: "issue not found", Hint: hint})
 				continue
 			}
 			issue := result.Issue
@@ -650,6 +655,7 @@ pointless).`,
 					}
 				}
 				failureText := fmt.Sprintf("updating issue: %v", updateErr)
+				hint := ""
 				if refusal, ok := templateReadOnlyRefusal(id, updateErr); ok {
 					failureText = refusal.Error()
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
@@ -668,10 +674,14 @@ pointless).`,
 					fmt.Fprintf(os.Stderr, "%s\n", refusal)
 				} else {
 					fmt.Fprintf(os.Stderr, "Error updating %s: %s\n", id, remedy.PrintedMessage(updateErr))
+					if errors.Is(updateErr, storage.ErrNotFound) {
+						hint = printUpdateNotFoundHint(showNotFoundHint(id))
+					}
 				}
 				failures = append(failures, updateIDFailure{
 					ID:            id,
 					Error:         failureText,
+					Hint:          hint,
 					GuardMismatch: isGuardMismatch(updateErr),
 				})
 				closeIfUnmutated(result)
@@ -988,10 +998,20 @@ func isGuardMismatch(err error) bool {
 // updateIDFailure records one issue ID that could not be updated and why.
 // GuardMismatch marks a --if-assignee/--if-status refusal so JSON consumers
 // can distinguish it without parsing the error text.
+// Hint is set for an ID that did not resolve, with the same text bd show
+// prints for that miss.
 type updateIDFailure struct {
 	ID            string `json:"id"`
 	Error         string `json:"error"`
+	Hint          string `json:"hint,omitempty"`
 	GuardMismatch bool   `json:"guard_mismatch,omitempty"`
+}
+
+// printUpdateNotFoundHint prints hint under the miss line, as bd show does,
+// and returns it for the failure report.
+func printUpdateNotFoundHint(hint string) string {
+	fmt.Fprintf(os.Stderr, "Hint: %s\n", remedy.PrintedText(hint))
+	return hint
 }
 
 // errStrayFlagValuePositional refuses, before any write, a positional argument

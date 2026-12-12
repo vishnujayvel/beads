@@ -1741,6 +1741,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd update` gives an unknown id the same hint `bd show` does.** An id
+  that did not resolve got only a not-found error, while `bd show` says the
+  id may have been deleted or purged and points at `bd history <id>` (or,
+  for an unrouted foreign prefix, that only this store was searched). `bd update` now prints that `Hint:` line under the miss
+  and, with `--json`, adds it to the failed entry as `"hint"`, on both the
+  direct and proxied routes. The report stays on stderr. (#7286)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

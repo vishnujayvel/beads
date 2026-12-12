@@ -219,7 +219,8 @@ func proxiedUpdateTarget(ctx context.Context, id string, in *updateInput) (*type
 		}
 		if errors.Is(err, issueops.ErrNotFound) {
 			fmt.Fprintf(os.Stderr, "Issue %s not found\n", id)
-			return nil, &updateIDFailure{ID: id, Error: "issue not found"}, nil
+			hint := printUpdateNotFoundHint(showNotFoundHint(id))
+			return nil, &updateIDFailure{ID: id, Error: "issue not found", Hint: hint}, nil
 		}
 		fmt.Fprintf(os.Stderr, "Error resolving %s: %v\n", id, err)
 		return nil, &updateIDFailure{ID: id, Error: fmt.Sprintf("resolving issue: %v", err)}, nil
@@ -290,7 +291,8 @@ func proxiedUpdateFailure(id string, claim bool, err error) *updateIDFailure {
 	switch {
 	case errors.Is(err, storage.ErrNotFound):
 		fmt.Fprintf(os.Stderr, "Issue %s not found\n", id)
-		return &updateIDFailure{ID: id, Error: "issue not found"}
+		hint := printUpdateNotFoundHint(showNotFoundHint(id))
+		return &updateIDFailure{ID: id, Error: "issue not found", Hint: hint}
 	case errors.Is(err, storage.ErrAlreadyClaimed), errors.Is(err, storage.ErrNotClaimable):
 		fmt.Fprintf(os.Stderr, "Error claiming %s: %v\n", id, err)
 		return &updateIDFailure{ID: id, Error: fmt.Sprintf("claiming issue: %v", err)}
