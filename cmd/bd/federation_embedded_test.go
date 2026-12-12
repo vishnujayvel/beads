@@ -82,6 +82,61 @@ func TestFormatFederationPeerListJSONPreservesLegacyKeys(t *testing.T) {
 	}
 }
 
+func TestWriteFederationPeerCountsLabelsUnrefreshedCounts(t *testing.T) {
+	note := "Sync:   " + federationStaleCountsNote
+	tests := []struct {
+		name      string
+		status    storage.SyncStatus
+		refreshed bool
+		want      []string
+		dontWant  []string
+	}{
+		{
+			name:      "refreshed counts carry no note",
+			status:    storage.SyncStatus{LocalAhead: 1, LocalBehind: 2},
+			refreshed: true,
+			want:      []string{"Ahead:  1 commits", "Behind: 2 commits"},
+			dontWant:  []string{note},
+		},
+		{
+			name:      "failed fetch labels the counts before printing them",
+			status:    storage.SyncStatus{LocalAhead: 1, LocalBehind: 0},
+			refreshed: false,
+			want:      []string{note, "Ahead:  1 commits", "Behind: 0 commits"},
+		},
+		{
+			name:      "never fetched keeps its own line",
+			status:    storage.SyncStatus{LocalAhead: -1, LocalBehind: -1},
+			refreshed: false,
+			want:      []string{"not fetched yet"},
+			dontWant:  []string{note, "Ahead:"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf strings.Builder
+			writeFederationPeerCounts(&buf, &tt.status, tt.refreshed)
+			out := buf.String()
+			last := -1
+			for _, w := range tt.want {
+				i := strings.Index(out, w)
+				if i < 0 {
+					t.Fatalf("output lacks %q:\n%s", w, out)
+				}
+				if i < last {
+					t.Fatalf("%q printed out of order:\n%s", w, out)
+				}
+				last = i
+			}
+			for _, w := range tt.dontWant {
+				if strings.Contains(out, w) {
+					t.Fatalf("output should not contain %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}
+
 // TestEmbeddedFederationPeers and TestEmbeddedFederationStatus were split
 // from TestEmbeddedFederation (originally ~282s, measured under
 // --config=embedded) into 2 top-level tests over disjoint subtest groups,
@@ -282,6 +337,40 @@ func TestEmbeddedFederationStatus(t *testing.T) {
 			t.Fatalf("status --json peers length = %d, want 1: %s", len(peers), jsonOut)
 		}
 		assertExactJSONKeys(t, "status --json peer", peers[0], "Status", "URL", "Reachable", "ReachError")
+	})
+
+	// GH#6106: a remote whose fetch fails this run must not show its
+	// ahead/behind counts as if they were current.
+	t.Run("status_unreachable_labels_stale_counts", func(t *testing.T) {
+		dir, _, _ := bdInit(t, bd, "--prefix", "fdstale")
+		remoteDir := filepath.Join(t.TempDir(), "remote")
+		if err := os.MkdirAll(remoteDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bdDolt(t, bd, dir, "remote", "add", "origin", "file://"+remoteDir)
+		bdDolt(t, bd, dir, "push")
+		bdCreate(t, bd, dir, "after push", "--type", "task")
+
+		note := "Sync:   " + federationStaleCountsNote
+		out := bdFederation(t, bd, dir, "status")
+		if !strings.Contains(out, "✓ Reachable") || strings.Contains(out, note) {
+			t.Fatalf("a reachable remote's counts should carry no note, got: %s", out)
+		}
+		if !strings.Contains(out, "Ahead:  1 commits") {
+			t.Fatalf("expected one local commit ahead of origin, got: %s", out)
+		}
+
+		if err := os.RemoveAll(remoteDir); err != nil {
+			t.Fatal(err)
+		}
+		out = bdFederation(t, bd, dir, "status")
+		if !strings.Contains(out, "Unreachable:") {
+			t.Fatalf("expected the removed remote to be unreachable, got: %s", out)
+		}
+		noteAt, aheadAt := strings.Index(out, note), strings.Index(out, "Ahead:")
+		if noteAt < 0 || aheadAt < 0 || noteAt > aheadAt {
+			t.Errorf("stale counts must be labeled before they are printed, got: %s", out)
+		}
 	})
 
 	t.Run("status_json_no_peers", func(t *testing.T) {
