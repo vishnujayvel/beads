@@ -93,7 +93,11 @@ func runListProxiedPage(ctx context.Context, out io.Writer, in listInput) error 
 		if err != nil {
 			return err
 		}
-		return emitProxiedListJSONResult(page.Items, in, page.HasMore)
+		if err := emitProxiedListJSONResult(page.Items, in, page.HasMore); err != nil {
+			return err
+		}
+		printListHiddenIDsHint(listIDsHiddenByDefaultStatus(ctx, rd, in.ListRequest, page))
+		return nil
 	}
 
 	// SkipCounts for the reason the direct route sets it: no text rendering
@@ -108,7 +112,11 @@ func runListProxiedPage(ctx context.Context, out io.Writer, in listInput) error 
 		return err
 	}
 	issues, hasMore := listPageIssues(page)
-	return renderProxiedListText(ctx, out, issues, in, hasMore)
+	if err := renderProxiedListText(ctx, out, issues, in, hasMore); err != nil {
+		return err
+	}
+	printListHiddenIDsHint(listIDsHiddenByDefaultStatus(ctx, rd, in.ListRequest, page))
+	return nil
 }
 
 func runListProxiedWatch(_ *cobra.Command, ctx context.Context, in listInput) error {

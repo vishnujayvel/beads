@@ -184,7 +184,7 @@ var listCmd = &cobra.Command{
 // the `bd children` alias emits "children" exactly once. children sets listCmd's
 // flags and calls this core directly rather than listCmd.RunE, which would emit
 // a second "list" event for a single user command.
-func runListCore(cmd *cobra.Command, _ []string) error {
+func runListCore(cmd *cobra.Command, _ []string) (err error) {
 	in, err := gatherListInput(cmd)
 	if err != nil {
 		return err
@@ -282,12 +282,14 @@ func runListCore(cmd *cobra.Command, _ []string) error {
 				return err
 			}
 			printTruncationHint(page.HasMore, in.effectiveLimit)
+			printListHiddenIDsHint(listIDsHiddenByDefaultStatus(ctx, reader, in.ListRequest, page))
 			return nil
 		}
 		if err := outputJSON(page.Items); err != nil {
 			return err
 		}
 		printTruncationHint(page.HasMore, in.effectiveLimit)
+		printListHiddenIDsHint(listIDsHiddenByDefaultStatus(ctx, reader, in.ListRequest, page))
 		return nil
 	}
 
@@ -308,6 +310,13 @@ func runListCore(cmd *cobra.Command, _ []string) error {
 		return HandleError("%v", err)
 	}
 	issues, truncated := listPageIssues(page)
+	// After a successful rendering only, as on the proxied route; the
+	// hierarchical tree has returned above or is excluded here.
+	defer func() {
+		if err == nil && (!in.prettyFormat || in.ParentID == "" || in.ReadyFlag) {
+			printListHiddenIDsHint(listIDsHiddenByDefaultStatus(ctx, reader, in.ListRequest, page))
+		}
+	}()
 
 	if in.prettyFormat && !jsonOutput {
 		if in.ParentID != "" && !in.ReadyFlag {

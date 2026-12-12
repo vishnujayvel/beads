@@ -1741,6 +1741,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd list --id` says when the default status filter hid a named
+  issue** (GH#7286). A closed or pinned id and an id that never existed both
+  listed as nothing, `[]` under `--json`, so a script could not tell them
+  apart without a second `--all` read. When `--id` names an issue that only
+  the default status and pinned exclusions left out, `bd list` now prints
+  one line to stderr naming it and its status, for example
+  `bd-1 (closed) matches --id but is hidden by the default status and
+  pinned filters. Use --all to include it.`, on the direct and proxied
+  routes. Stdout, the `--json` shape and the exit code are unchanged. An
+  unknown id stays silent, and so do `--all`, `--status`, `--pinned`,
+  `--quiet`, `--watch`, the `--pretty --parent` tree and a page cut short
+  by `--limit` or `--offset`.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

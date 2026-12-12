@@ -867,6 +867,15 @@ func TestProxiedServerList(t *testing.T) {
 			t.Errorf("expected at least %d issues after race, got %d", workers*iters, len(final))
 		}
 	})
+
+	// GH#7286 finding 1, on the proxied route. Last: it closes an issue.
+	t.Run("id_hidden_by_default_status", func(t *testing.T) {
+		closed := bdProxiedCreate(t, bd, p.dir, "--title", "closed for --id hint", "--type", "task").ID
+		bdProxiedClose(t, bd, p.dir, closed, "--reason", "done")
+		assertListIDHiddenHint(t, closed, seed.readyTask, func(args ...string) (string, string) {
+			return bdProxiedListCapture(t, bd, p, args...)
+		})
+	})
 }
 
 // seedProxiedListData populates a proxied project with the same 12-issue

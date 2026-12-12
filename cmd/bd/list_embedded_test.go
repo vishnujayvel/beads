@@ -677,6 +677,57 @@ func TestEmbeddedListFilteringStatusAndHierarchy(t *testing.T) {
 			t.Error("--flat should not contain tree characters")
 		}
 	})
+
+	// GH#7286 finding 1. Last in this group: it closes an issue.
+	t.Run("id_hidden_by_default_status", func(t *testing.T) {
+		closed := bdCreate(t, bd, dir, "--title", "closed for --id hint", "--type", "task").ID
+		bdClose(t, bd, dir, closed, "--reason", "done")
+		assertListIDHiddenHint(t, closed, seed.readyTask, func(args ...string) (string, string) {
+			return bdListCapture(t, bd, dir, args...)
+		})
+		// A rendering that fails prints its error and no hint.
+		if out := bdListFail(t, bd, dir, "--id", closed, "--format", "{{.Nope"); strings.Contains(out, "matches --id") {
+			t.Errorf("failed --format printed the hint:\n%s", out)
+		}
+	})
+}
+
+// assertListIDHiddenHint pins the stderr hint for an --id the default status
+// filter hides, on whichever route run drives: named for the closed id, silent
+// for an unknown id, for --all and under --quiet, and stdout --json unchanged.
+func assertListIDHiddenHint(t *testing.T, closed, open string, run func(args ...string) (string, string)) {
+	t.Helper()
+	const hint = "matches --id but is hidden by the default status and pinned filters"
+
+	stdout, stderr := run("--json", "--id", closed)
+	if strings.TrimSpace(stdout) != "[]" {
+		t.Errorf("--json --id <closed> stdout = %q, want []", stdout)
+	}
+	if !strings.Contains(stderr, closed+" (closed) "+hint) || !strings.Contains(stderr, "--all") {
+		t.Errorf("--json --id <closed> stderr lacks the hint naming %s:\n%s", closed, stderr)
+	}
+
+	stdout, stderr = run("--id", closed)
+	if !strings.Contains(stderr, closed+" (closed) "+hint) {
+		t.Errorf("--id <closed> text stderr lacks the hint:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+
+	stdout, stderr = run("--json", "--id", closed+","+open+",nope-99999")
+	if !strings.Contains(stdout, open) || strings.Contains(stdout, closed) {
+		t.Errorf("--json --id mixed stdout should list only %s:\n%s", open, stdout)
+	}
+	if !strings.Contains(stderr, closed+" (closed) "+hint) || strings.Contains(stderr, "nope-99999") || strings.Contains(stderr, open) {
+		t.Errorf("--json --id mixed stderr should name only %s:\n%s", closed, stderr)
+	}
+
+	for _, args := range [][]string{
+		{"--json", "--id", "nope-99999"},
+		{"--json", "--id", closed, "--quiet"},
+	} {
+		if _, stderr := run(args...); strings.Contains(stderr, hint) {
+			t.Errorf("bd list %s printed the hint:\n%s", strings.Join(args, " "), stderr)
+		}
+	}
 }
 
 func TestEmbeddedListSearchAndOutputSearchAndSort(t *testing.T) {
