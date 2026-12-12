@@ -91,6 +91,10 @@ func (h *Handle) Signal(os.Signal) error {
 
 func (h *Handle) Kill() error { return h.Signal(os.Kill) }
 
+// Terminate is Kill: Windows has no signal a process can handle to shut
+// down cleanly, so the process is terminated at once.
+func (h *Handle) Terminate() error { return h.Kill() }
+
 func (h *Handle) Close() error {
 	if h.process == 0 {
 		return nil

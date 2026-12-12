@@ -1048,6 +1048,10 @@ func openRecordedProcess(pf *pidfile.PidFile) (*procid.Handle, bool, error) {
 	return nil, false, fmt.Errorf("open verified process handle: %w", err)
 }
 
+// errProcessExitTimeout marks a waitForRecordedProcessExit that ran out of
+// time with the process still running.
+var errProcessExitTimeout = errors.New("timeout waiting for process exit")
+
 func waitForRecordedProcessExit(pf *pidfile.PidFile, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -1059,7 +1063,7 @@ func waitForRecordedProcessExit(pf *pidfile.PidFile, timeout time.Duration) erro
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timeout (%s) waiting for process exit", timeout)
+			return fmt.Errorf("%w (%s)", errProcessExitTimeout, timeout)
 		}
 		time.Sleep(shutdownConfirmPoll)
 	}

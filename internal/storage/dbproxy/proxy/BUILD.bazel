@@ -76,6 +76,7 @@ go_test(
         "force_stop_linux_test.go",
         "server_epoch_internal_test.go",
         "server_test.go",
+        "shutdown_graceful_unix_test.go",
         "upstream_error_test.go",
     ],
     embed = [":proxy"],

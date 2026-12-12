@@ -93,6 +93,10 @@ type proxyServer struct {
 	// idle clock monotonic. idleWatcher seeds it when it starts.
 	activityBase time.Time
 	lastActivity atomic.Int64
+
+	// signals, when set (tests only), replaces the SIGTERM/SIGINT
+	// subscription ListenAndServe makes for itself.
+	signals chan os.Signal
 }
 
 const (
@@ -230,17 +234,28 @@ func (p *proxyServer) ListenAndServe(parentCtx context.Context) error {
 	// SIGTERM action terminates the process during the startup window
 	// (Listen, pidfile write, backend Start, readiness wait), bypassing all
 	// deferred cleanup including RemoveDatabaseProxyPidFile.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigCh)
+	sigCh := p.signals
+	if sigCh == nil {
+		sigCh = make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+		defer signal.Stop(sigCh)
+	}
 
+	// The watcher runs until ListenAndServe returns: a signal that arrives
+	// while the proxy is already stopping (idle exit, backend exit) must
+	// still cut the backend's shutdown GC short, or the stopper's SIGKILL
+	// lands mid-GC.
 	var sigReceived atomic.Bool
+	signaled := make(chan struct{})
+	sigWatchDone := make(chan struct{})
+	defer close(sigWatchDone)
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-sigWatchDone:
 		case <-sigCh:
 			sigReceived.Store(true)
 			p.stats.IncSignalReceived()
+			close(signaled)
 			cancel()
 		}
 	}()
@@ -434,7 +449,7 @@ func (p *proxyServer) ListenAndServe(parentCtx context.Context) error {
 	runErr := g.Wait()
 	_ = p.conns.Wait()
 	p.stats.IncBackendStop()
-	stopErr := stopBackendBounded(p.server)
+	stopErr := stopBackendAfterRun(p.server, signaled)
 	if stopErr != nil {
 		stopErr = fmt.Errorf("stop database server: %w", stopErr)
 	}
@@ -448,6 +463,45 @@ func stopBackendBounded(s server.DatabaseServer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), backendStopTimeout)
 	defer cancel()
 	return s.Stop(ctx)
+}
+
+// gcSkippingServer is a backend that can stop without its shutdown GC.
+type gcSkippingServer interface {
+	StopWithoutGC(ctx context.Context) error
+}
+
+// stopBackendAfterRun stops s once the proxy stops serving. Any signaled
+// stop (bd dolt stop's SIGTERM, a SIGINT, a service manager) skips the
+// shutdown GC, which can outlast the stopper's grace period; a signal that
+// arrives during another stop's GC cancels the GC and the stop goes on.
+func stopBackendAfterRun(s server.DatabaseServer, signaled <-chan struct{}) error {
+	select {
+	case <-signaled:
+		return stopBackendWithoutGCBounded(s)
+	default:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), backendStopTimeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-signaled:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return s.Stop(ctx)
+}
+
+// stopBackendWithoutGCBounded stops s without its shutdown GC when s
+// supports that, and with its plain Stop otherwise.
+func stopBackendWithoutGCBounded(s server.DatabaseServer) error {
+	gs, ok := s.(gcSkippingServer)
+	if !ok {
+		return stopBackendBounded(s)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), backendStopTimeout)
+	defer cancel()
+	return gs.StopWithoutGC(ctx)
 }
 
 func (p *proxyServer) idleWatcher(ctx context.Context) error {

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -532,6 +534,17 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 	cmd.Stdout = watch
 	cmd.Stderr = watch
 	cmd.WaitDelay = 5 * time.Second
+	// Canceling managedCtx once the server is ready (Stop) asks dolt to
+	// shut down cleanly; WaitDelay then sends SIGKILL if it is still running
+	// after that long. A start that gives up kills at once, and Windows has
+	// no such signal.
+	var serving atomic.Bool
+	cmd.Cancel = func() error {
+		if serving.Load() && runtime.GOOS != "windows" {
+			return cmd.Process.Signal(syscall.SIGTERM)
+		}
+		return cmd.Process.Kill()
+	}
 
 	// The proxied server runs CALL DOLT_PUSH/FETCH in-process; see
 	// doltserver.ServerSpawnEnv for the guards it needs (GH#4272).
@@ -635,6 +648,7 @@ func (s *DoltServer) startAttempt(ctx context.Context, prepare bool, lock *util.
 	}
 	lockMu.Lock()
 	handedOff = true
+	serving.Store(true)
 	if exitedBefore {
 		// The child exited between waitReady's last look and here; Running
 		// reports it, and nothing is left to release the lock but this.
@@ -787,7 +801,24 @@ func newStartupWatch(logFile *os.File, port int) *doltserver.StartupWatch {
 }
 
 func (s *DoltServer) Stop(ctx context.Context) error {
-	gcErr := s.runShutdownGC(ctx)
+	return s.stop(ctx, true)
+}
+
+// StopWithoutGC is Stop without the shutdown GC, for a stop that was asked
+// for (SIGTERM from bd dolt stop) and must not wait on it.
+func (s *DoltServer) StopWithoutGC(ctx context.Context) error {
+	return s.stop(ctx, false)
+}
+
+func (s *DoltServer) stop(ctx context.Context, gc bool) error {
+	var gcErr error
+	if gc {
+		gcErr = s.runShutdownGC(ctx)
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// A caller that cancels ctx gives up on the GC, not on the stop.
+		gcErr = nil
+	}
 	if gcErr != nil {
 		gcErr = fmt.Errorf("server: DoltServer.Stop: %w", gcErr)
 	}

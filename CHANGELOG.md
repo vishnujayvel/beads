@@ -1741,6 +1741,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd dolt stop` on a managed proxied server shuts it down cleanly.** It
+  sent SIGKILL to the db-proxy and the Dolt backend, although its help says
+  it sends a graceful shutdown signal, so Dolt never closed and the backend
+  was left a zombie of init. It now sends the proxy SIGTERM; the proxy
+  closes its connections and sends the backend SIGTERM in turn, with 5
+  seconds to exit before SIGKILL. Any signaled proxy stop (also SIGINT or a
+  service manager's SIGTERM) skips the shutdown GC an idle exit runs, so the
+  stop stays fast. bd sends SIGKILL to a proxy still running 30 seconds after
+  its SIGTERM. On Windows the processes are still terminated at once.
+  (#6721)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

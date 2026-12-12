@@ -5,14 +5,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/steveyegge/beads/internal/lockfile"
+	"github.com/steveyegge/beads/internal/procid"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/identity"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/pidfile"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/server"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/util"
 )
+
+// shutdownGracePeriod is how long Shutdown lets a process that got SIGTERM
+// shut down on its own before it sends SIGKILL. On SIGTERM the proxy closes
+// its connections and stops its backend (SIGTERM, then the dolt sql-server's
+// clean exit) before it releases proxy.lock. A var so tests can shorten it.
+var shutdownGracePeriod = 30 * time.Second
+
+// terminateIsKill is true where procid.Handle.Terminate is Kill (Windows), so
+// a SIGTERM grace period means nothing there.
+const terminateIsKill = runtime.GOOS == "windows"
 
 const (
 	shutdownConfirmDeadline = 5 * time.Second
@@ -97,8 +109,17 @@ func CanForceStopUnverified(err error) bool {
 // Shutdown waits, without holding proxy.lock, for that marked attempt to
 // either acquire proxy.lock or fail and clear its marker, then verifies and
 // stops whatever it published. The marker wait is bounded by the live
-// starter's own budgets (shutdownSpawnWaitDeadline); every other wait is
-// bounded by shutdownConfirmDeadline.
+// starter's own budgets (shutdownSpawnWaitDeadline).
+//
+// Each live verified process gets SIGTERM first and SIGKILL only if it is
+// still running (or still holds its lock) shutdownGracePeriod later; the
+// whole stop of one process is bounded by shutdownGracePeriod plus
+// shutdownConfirmDeadline. Every other wait is bounded by
+// shutdownConfirmDeadline.
+//
+// The contract callers rely on: when Shutdown returns nil, the proxy and
+// backend pid records are removed and every process they named is gone or
+// a zombie awaiting its parent.
 func Shutdown(rootDir string) error {
 	if err := advanceStopEpoch(rootDir); err != nil {
 		return fmt.Errorf("proxy.Shutdown: publish stop epoch: %w", err)
@@ -181,9 +202,14 @@ func stopAndAcquire(
 	lockPath := filepath.Join(rootDir, lockName)
 	recordPath := pidfile.Path(rootDir, pidName)
 	deadline := time.Now().Add(shutdownConfirmDeadline)
+	budget := shutdownConfirmDeadline
+	// graceExtended lets the first SIGTERM of this call move the deadline
+	// out once, so a stream of new lock owners cannot hold the stop forever.
+	graceExtended := false
 	// spawnDeadline starts when an in-progress start is first observed.
 	var spawnDeadline time.Time
 	var stopped *pidfile.PidFile
+	var escalation heldLockStop
 
 	// waitForStart polls once more for an in-progress start's live spawn
 	// marker, or reports that the start outlived shutdownSpawnWaitDeadline.
@@ -201,7 +227,9 @@ func stopAndAcquire(
 		}
 		// Time spent waiting on the starter must not eat the budget for
 		// stopping whatever it publishes.
-		deadline = now.Add(shutdownConfirmDeadline)
+		if confirm := now.Add(shutdownConfirmDeadline); confirm.After(deadline) {
+			deadline = confirm
+		}
 		time.Sleep(shutdownConfirmPoll)
 		return nil
 	}
@@ -310,19 +338,9 @@ func stopAndAcquire(
 				}
 				return lock, nil
 			}
-			if killErr := handle.Kill(); killErr != nil {
-				_ = handle.Close()
+			if stopErr := stopRecordedProcess(handle, pf, recordPath, deadline); stopErr != nil {
 				lock.Unlock()
-				return nil, fmt.Errorf("kill verified pid %d from %s: %w", pf.Pid, recordPath, killErr)
-			}
-			if closeErr := handle.Close(); closeErr != nil {
-				lock.Unlock()
-				return nil, fmt.Errorf("close verified process handle for pid %d: %w", pf.Pid, closeErr)
-			}
-			waitBudget := max(time.Until(deadline), shutdownPostKillMinimum)
-			if waitErr := waitForRecordedProcessExit(pf, waitBudget); waitErr != nil {
-				lock.Unlock()
-				return nil, fmt.Errorf("confirm verified pid %d stopped: %w", pf.Pid, waitErr)
+				return nil, stopErr
 			}
 			if removeErr := pidfile.Remove(rootDir, pidName); removeErr != nil {
 				lock.Unlock()
@@ -383,12 +401,16 @@ func stopAndAcquire(
 					)
 				}
 				if !dead {
-					if killErr := handle.Kill(); killErr != nil {
-						_ = handle.Close()
-						return nil, fmt.Errorf("kill verified pid %d from %s: %w", pf.Pid, recordPath, killErr)
+					terminated, signalErr := escalation.signal(handle, pf, recordPath)
+					if signalErr != nil {
+						return nil, signalErr
 					}
-					if closeErr := handle.Close(); closeErr != nil {
-						return nil, fmt.Errorf("close verified process handle for pid %d: %w", pf.Pid, closeErr)
+					if terminated && !graceExtended && !terminateIsKill {
+						// The lock owner now shuts down on its own, which may
+						// take the whole grace period before any SIGKILL.
+						graceExtended = true
+						budget = shutdownGracePeriod + shutdownConfirmDeadline
+						deadline = time.Now().Add(budget)
 					}
 					stopped = pf
 				}
@@ -402,7 +424,7 @@ func stopAndAcquire(
 			}
 			return nil, fmt.Errorf(
 				"timeout (%s) acquiring %s after inspecting pid %d at %s; stop the lock owner with the binary that started it, then retry",
-				shutdownConfirmDeadline,
+				budget,
 				lockPath,
 				pid,
 				recordPath,
@@ -410,6 +432,72 @@ func stopAndAcquire(
 		}
 		time.Sleep(shutdownConfirmPoll)
 	}
+}
+
+// heldLockStop tracks the stop of a live process that holds its lock: SIGTERM
+// once, then SIGKILL once shutdownGracePeriod has passed without the lock
+// coming free.
+type heldLockStop struct {
+	target       pidfile.PidFile
+	terminatedAt time.Time
+	killed       bool
+}
+
+// signal sends the next signal the stop of pf calls for, if any, and always
+// closes handle. terminated reports a first SIGTERM to pf.
+func (s *heldLockStop) signal(handle *procid.Handle, pf *pidfile.PidFile, recordPath string) (terminated bool, err error) {
+	switch {
+	case s.terminatedAt.IsZero() || s.target != *pf:
+		*s = heldLockStop{target: *pf, terminatedAt: time.Now()}
+		terminated = true
+		err = handle.Terminate()
+		if err != nil {
+			err = fmt.Errorf("terminate verified pid %d from %s: %w", pf.Pid, recordPath, err)
+		}
+	case !s.killed && time.Since(s.terminatedAt) >= shutdownGracePeriod:
+		s.killed = true
+		err = handle.Kill()
+		if err != nil {
+			err = fmt.Errorf("kill verified pid %d from %s: %w", pf.Pid, recordPath, err)
+		}
+	}
+	if closeErr := handle.Close(); closeErr != nil && err == nil {
+		err = fmt.Errorf("close verified process handle for pid %d: %w", pf.Pid, closeErr)
+	}
+	return terminated, err
+}
+
+// stopRecordedProcess sends the verified process SIGTERM, waits up to
+// shutdownGracePeriod for it to exit, and sends SIGKILL only if it is still
+// running then. It always closes handle.
+func stopRecordedProcess(handle *procid.Handle, pf *pidfile.PidFile, recordPath string, deadline time.Time) error {
+	if err := handle.Terminate(); err != nil {
+		_ = handle.Close()
+		return fmt.Errorf("terminate verified pid %d from %s: %w", pf.Pid, recordPath, err)
+	}
+	graceErr := waitForRecordedProcessExit(pf, shutdownGracePeriod)
+	if !errors.Is(graceErr, errProcessExitTimeout) {
+		closeErr := handle.Close()
+		if graceErr != nil {
+			return fmt.Errorf("confirm verified pid %d stopped: %w", pf.Pid, graceErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close verified process handle for pid %d: %w", pf.Pid, closeErr)
+		}
+		return nil
+	}
+	if killErr := handle.Kill(); killErr != nil {
+		_ = handle.Close()
+		return fmt.Errorf("kill verified pid %d from %s: %w", pf.Pid, recordPath, killErr)
+	}
+	if closeErr := handle.Close(); closeErr != nil {
+		return fmt.Errorf("close verified process handle for pid %d: %w", pf.Pid, closeErr)
+	}
+	waitBudget := max(time.Until(deadline), shutdownPostKillMinimum)
+	if waitErr := waitForRecordedProcessExit(pf, waitBudget); waitErr != nil {
+		return fmt.Errorf("confirm verified pid %d stopped: %w", pf.Pid, waitErr)
+	}
+	return nil
 }
 
 func validateKillRecord(

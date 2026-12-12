@@ -204,3 +204,53 @@ func TestVerifyZombieChildIsGone(t *testing.T) {
 		t.Fatalf("signal 0 to unreaped zombie: %v", err)
 	}
 }
+
+// Terminate sends SIGTERM and returns at once on both the pidfd path and the
+// verify-then-signal fallback, and a target already gone counts as success.
+func TestTerminateSendsSIGTERMAndAcceptsExitedTarget(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		name := "pidfd"
+		if fallback {
+			name = "fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			if fallback {
+				previous := pidfdOpen
+				pidfdOpen = func(int, int) (int, error) { return -1, unix.ENOSYS }
+				t.Cleanup(func() { pidfdOpen = previous })
+			} else {
+				requirePidfdSupport(t)
+			}
+
+			cmd := exec.Command("sleep", "30")
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start child: %v", err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill() })
+			tok, err := Capture(cmd.Process.Pid)
+			if err != nil {
+				t.Fatalf("Capture(child): %v", err)
+			}
+			handle, err := Open(cmd.Process.Pid, tok)
+			if err != nil {
+				t.Fatalf("Open(child): %v", err)
+			}
+			defer func() { _ = handle.Close() }()
+			if got := handle.pidfd < 0; got != fallback {
+				t.Fatalf("handle pidfd = %d, fallback %v", handle.pidfd, fallback)
+			}
+
+			if err := handle.Terminate(); err != nil {
+				t.Fatalf("Terminate: %v", err)
+			}
+			_ = cmd.Wait()
+			ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+				t.Fatalf("child exit = %v, want killed by SIGTERM", cmd.ProcessState)
+			}
+			if err := handle.Terminate(); err != nil {
+				t.Fatalf("Terminate after exit = %v, want nil", err)
+			}
+		})
+	}
+}

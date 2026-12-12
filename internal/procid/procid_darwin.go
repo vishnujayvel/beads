@@ -110,6 +110,21 @@ func isFatalSignal(sig syscall.Signal) bool {
 
 func (h *Handle) Kill() error { return h.Signal(syscall.SIGKILL) }
 
+// Terminate sends SIGTERM to the verified process and returns without waiting
+// for it to exit, so the caller chooses the grace period. A target that has
+// already exited counts as success. It is not Signal(SIGTERM): that path
+// waits for a fatal signal to land and fails a target still shutting down.
+func (h *Handle) Terminate() error {
+	match, err := Verify(h.pid, h.token)
+	if err != nil || !match {
+		return err
+	}
+	if err := syscall.Kill(h.pid, syscall.SIGTERM); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("procid: signal %d: %w", h.pid, err)
+	}
+	return nil
+}
+
 func (h *Handle) Close() error { return nil }
 
 // IsProcessGone reports whether err means the referenced process no longer
