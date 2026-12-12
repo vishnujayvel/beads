@@ -9,7 +9,8 @@ set -euo pipefail
 #   1. Issue data (issues created before upgrade are visible after)
 #   2. Storage mode (embedded stays embedded, shared stays shared)
 #   3. Role config (beads.role git config is not cleared or changed)
-#   4. Doctor health (bd doctor quick passes after upgrade)
+#   4. Doctor health (bd doctor passes after upgrade: plain in shared-server
+#      mode, --check=conventions in embedded mode)
 #   5. Mutations (bd update after upgrade persists correctly)
 #
 # Usage:
@@ -19,6 +20,9 @@ set -euo pipefail
 #
 #   # Test multiple versions (space-separated):
 #   SMOKE_VERSIONS="v0.62.0 v0.61.0 v0.60.0" ./scripts/upgrade-smoke-test.sh
+#
+# The shared-server scenario needs dolt >= 2.6.0 on PATH and skips, saying why
+# in the summary, without it or when BEADS_TEST_SKIP names dolt.
 #
 
 # The candidate binary is built from the current worktree if CANDIDATE_BIN
@@ -172,6 +176,7 @@ echo ""
 
 PASS=0
 FAIL=0
+SKIPPED=()
 SCENARIO=""
 
 scenario() {
@@ -186,6 +191,12 @@ pass() {
 fail() {
     echo -e "  ${RED}✗ $1${NC}"
     FAIL=$((FAIL + 1))
+}
+
+# skip <what and why>: a check that could not run here; listed in the summary.
+skip() {
+    echo -e "  ${YELLOW}- skipped: $1${NC}"
+    SKIPPED+=("$1")
 }
 
 check() {
@@ -314,11 +325,13 @@ else
     pass "Data migration check skipped (old binary could not write issues)"
 fi
 
-# Doctor check
-if cand doctor quick 2>/dev/null; then
-    pass "bd doctor quick passes"
+# Doctor check. Plain `bd doctor` is not supported in embedded mode (it
+# prints a note and exits 0 for any path), so run a check that embedded mode
+# does support: it fails when it cannot open the migrated database.
+if cand doctor --check=conventions >/dev/null 2>&1; then
+    pass "bd doctor --check=conventions passes"
 else
-    fail "bd doctor quick fails after upgrade"
+    fail "bd doctor --check=conventions fails after upgrade"
 fi
 
 rm -rf "$WS"
@@ -640,13 +653,339 @@ else
         fail "bd update on a migrated wisp errors after upgrade"
     fi
 
-    if cand doctor quick >/dev/null 2>&1; then
-        pass "bd doctor quick passes on the migrated wisp plane"
+    if cand doctor --check=conventions >/dev/null 2>&1; then
+        pass "bd doctor --check=conventions passes on the migrated wisp plane"
     else
-        fail "bd doctor quick fails after the wisp upgrade"
+        fail "bd doctor --check=conventions fails after the wisp upgrade"
     fi
 
     rm -rf "$WS"
+    finish_scenario
+fi
+
+# ---------------------------------------------------------------------------
+# Scenario 8: Shared-server maintainer upgrade
+# ---------------------------------------------------------------------------
+#
+# The gate's "Shared-server (maintainer)" row: two projects on one bd-managed
+# shared server, initialized and filled by the old binary, then `bd` on PATH
+# is swapped for the candidate. Checks the consent gate, `bd migrate schema`
+# per project, data and routing per project, mode and role, writes, that a
+# re-run of `bd init` keeps the data, and plain `bd doctor`.
+#
+# Runs only where it can start its own server: a `dolt` >= 2.6.0 on PATH. The
+# server listens on a free port of its own (BEADS_DOLT_SERVER_PORT), never on
+# the default 3308 a real shared server may hold. Everything runs under a
+# throwaway HOME and DOLT_ROOT_PATH with the caller's routing variables
+# cleared, and teardown stops only processes started under that root. Skips,
+# with the reason, without dolt or when BEADS_TEST_SKIP names dolt.
+
+SS_MIN_DOLT="2.6.0"
+SS_ROOT=""
+SS_PORT=""
+SS_SAVED_PATH="$PATH"
+
+# ss_version_ge <a> <b>: dotted version a >= b, in plain bash.
+ss_version_ge() {
+    local IFS=.
+    local -a a b
+    read -ra a <<<"$1"
+    read -ra b <<<"$2"
+    local i
+    for i in 0 1 2; do
+        [ "${a[i]:-0}" -gt "${b[i]:-0}" ] && return 0
+        [ "${a[i]:-0}" -lt "${b[i]:-0}" ] && return 1
+    done
+    return 0
+}
+
+# ss_dolt_skipped: BEADS_TEST_SKIP names "dolt" (comma list, as the Go test
+# helpers read it). The PR-core Bazel lane sets it.
+ss_dolt_skipped() {
+    local s
+    IFS=',' read -ra _ss_skip <<<"${BEADS_TEST_SKIP:-}"
+    for s in "${_ss_skip[@]+"${_ss_skip[@]}"}"; do
+        s="${s// /}"
+        [ "$s" = dolt ] && return 0
+    done
+    return 1
+}
+
+ss_port_open() { (: </dev/tcp/127.0.0.1/"$1") 2>/dev/null; }
+
+# ss_free_port: a port in 20000-59999 nothing listens on now.
+ss_free_port() {
+    local p
+    for _ in $(seq 1 50); do
+        p=$((20000 + RANDOM % 40000))
+        ss_port_open "$p" || { echo "$p"; return 0; }
+    done
+    return 1
+}
+
+# ss_bd <workspace> <args...>: run whichever `bd` is on the scenario's PATH
+# from <workspace>, isolated from the caller's beads, dolt and git settings.
+ss_bd() {
+    local ws="$1"
+    shift
+    (
+        unset BEADS_DIR BEADS_DB BD_DB BD_JSON BD_NO_DB BD_NO_DAEMON BD_ACTOR \
+            BEADS_ACTOR GT_ROOT BEADS_DOLT_SHARED_SERVER BEADS_DOLT_SERVER_MODE \
+            BEADS_DOLT_AUTO_START BEADS_DOLT_SERVER_HOST BEADS_DOLT_PORT \
+            BEADS_DOLT_SERVER_DATABASE BEADS_DOLT_SERVER_SOCKET BEADS_DOLT_PASSWORD \
+            BEADS_DOLT_BIN BEADS_SHARED_SERVER_DIR BEADS_DOLT_REMOTESAPI_PORT
+        export HOME="$SS_ROOT/home" XDG_CONFIG_HOME="$SS_ROOT/home/.config"
+        export DOLT_ROOT_PATH="$SS_ROOT/dolt-root" DOLT_DISABLE_EVENT_FLUSH=1
+        export BEADS_DOLT_SERVER_PORT="$SS_PORT" BD_DISABLE_METRICS=1 NO_COLOR=1
+        export PATH="$SS_ROOT/bin:$SS_SAVED_PATH"
+        cd "$ws" && bd "$@"
+    )
+}
+
+# ss_use <binary>: point the scenario's `bd` at <binary> (the upgrade).
+ss_use() { ln -sf "$1" "$SS_ROOT/bin/bd"; }
+
+ss_server_pid() {
+    local pidfile="$SS_ROOT/home/.beads/shared-server/dolt-server.pid"
+    [ -f "$pidfile" ] && tr -dc '0-9' <"$pidfile"
+}
+
+# Stops the server this scenario started: the pid in its pid file when that
+# is a dolt process, then anything whose command line names $SS_ROOT.
+ss_teardown() {
+    [ -n "$SS_ROOT" ] || return 0
+    local pid
+    pid=$(ss_server_pid || true)
+    if [ -n "$pid" ] && ps -p "$pid" -o comm= 2>/dev/null | grep -q dolt; then
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -KILL -f -- "${SS_ROOT//./\\.}/" 2>/dev/null || true
+    fi
+    rm -rf "$SS_ROOT"
+    SS_ROOT=""
+}
+
+# ss_doctor_clean <workspace>: plain `bd doctor` exits 0 and reports no error.
+ss_doctor_clean() {
+    local out rc=0
+    out=$(ss_bd "$1" doctor 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || return 1
+    grep -qE '✖ 0 errors' <<<"$out" || return 1
+    ! grep -qE '^[[:space:]]*✖[[:space:]]' <<<"$out"
+}
+
+# ss_new <workspace> <create args...>: create with the current bd, print the id.
+ss_new() { local ws="$1"; shift; ss_bd "$ws" create --silent "$@" 2>/dev/null; }
+
+# ss_has <haystack> <id>: the JSON in haystack names "id" exactly.
+ss_has() { grep -qF "\"$2\"" <<<"$1"; }
+
+scenario "Shared-server maintainer: two projects on one server → upgrade → verify routing + data"
+
+SS_SKIP=""
+if ss_dolt_skipped; then
+    SS_SKIP="BEADS_TEST_SKIP names dolt; unset it and put dolt >= ${SS_MIN_DOLT} on PATH to cover this row"
+elif ! command -v dolt >/dev/null 2>&1; then
+    SS_SKIP="no dolt on PATH; needs dolt >= ${SS_MIN_DOLT}"
+else
+    SS_DOLT_VER=$(dolt version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    if [ -z "$SS_DOLT_VER" ] || ! ss_version_ge "$SS_DOLT_VER" "$SS_MIN_DOLT"; then
+        SS_SKIP="dolt ${SS_DOLT_VER:-of unknown version} on PATH; needs >= ${SS_MIN_DOLT}"
+    elif ! SS_PORT=$(ss_free_port); then
+        SS_SKIP="no free port found for a private shared server"
+    fi
+fi
+
+if [ -n "$SS_SKIP" ]; then
+    skip "shared-server scenario: ${SS_SKIP}"
+    finish_scenario
+else
+    SS_ROOT=$(mktemp -d -t bd-upgrade-shared-XXXXXX)
+    trap ss_teardown EXIT
+    mkdir -p "$SS_ROOT/home" "$SS_ROOT/bin" "$SS_ROOT/dolt-root/.dolt"
+    printf '%s\n' '{"user.email":"test@beads.test","user.name":"upgrade-test","metrics.disabled":"true","versioncheck.disabled":"true"}' \
+        >"$SS_ROOT/dolt-root/.dolt/config_global.json"
+    SS_A="$SS_ROOT/alpha"
+    SS_B="$SS_ROOT/beta"
+    for ws in "$SS_A" "$SS_B"; do
+        git init --quiet "$ws"
+        git -C "$ws" config user.name "upgrade-test"
+        git -C "$ws" config user.email "test@beads.test"
+        git -C "$ws" config beads.role maintainer
+    done
+
+    ss_use "$PREV_BIN"
+    SS_CORE_OK=true
+    ss_bd "$SS_A" init --quiet --non-interactive --skip-hooks --skip-agents --shared-server --prefix alpha >/dev/null 2>&1 || SS_CORE_OK=false
+    ss_bd "$SS_B" init --quiet --non-interactive --skip-hooks --skip-agents --shared-server --prefix beta >/dev/null 2>&1 || SS_CORE_OK=false
+    A1="" A2="" B1=""
+    if $SS_CORE_OK; then
+        A1=$(ss_new "$SS_A" --title "Alpha blocker" --type task --priority 1 || true)
+        A2=$(ss_new "$SS_A" --title "Alpha blocked" --type bug || true)
+        B1=$(ss_new "$SS_B" --title "Beta only" --type task || true)
+        [ -n "$A1" ] && [ -n "$A2" ] && [ -n "$B1" ] || SS_CORE_OK=false
+    fi
+
+    if ! $SS_CORE_OK; then
+        skip "shared-server scenario: old binary could not init a shared server and create issues on it"
+    else
+        pass "Old binary wrote two projects on one shared server"
+
+        # Extras an old release may lack; each one that worked is checked.
+        SS_DEP=false SS_LABEL=false SS_COMMENT=false SS_CLOSED=false SS_CHILD=false
+        ss_bd "$SS_A" dep add "$A2" "$A1" >/dev/null 2>&1 && SS_DEP=true
+        ss_bd "$SS_A" label add "$A1" smoke-keep >/dev/null 2>&1 && SS_LABEL=true
+        ss_bd "$SS_A" comments add "$A1" "smoke comment" >/dev/null 2>&1 && SS_COMMENT=true
+        A3=$(ss_new "$SS_A" --title "Alpha closed" --type task || true)
+        [ -n "$A3" ] && ss_bd "$SS_A" close "$A3" >/dev/null 2>&1 && SS_CLOSED=true
+        AE=$(ss_new "$SS_A" --title "Alpha epic" --type epic || true)
+        AK=""
+        [ -n "$AE" ] && AK=$(ss_new "$SS_A" --title "Alpha child" --type task --parent "$AE" || true)
+        [ -n "$AK" ] && SS_CHILD=true
+
+        ss_use "$CAND_BIN"
+
+        # Consent gate. With migrations pending, every read must refuse and
+        # name `bd migrate schema`; with none pending, reads may work. Which
+        # case applies is read from what `bd migrate schema` then says, and a
+        # read that migrated on its own shows up as the old binary no longer
+        # opening the database before consent.
+        SS_GATE_OK="" SS_GATE_BAD=""
+        for gate in "$SS_A|list" "$SS_A|ready" "$SS_A|show $A1" "$SS_A|stats" "$SS_A|label list $A1" "$SS_B|list"; do
+            ws="${gate%%|*}"
+            # shellcheck disable=SC2086 # the command is a word list on purpose
+            GATE_OUT=$(ss_bd "$ws" ${gate#*|} 2>&1) && GATE_RC=0 || GATE_RC=$?
+            if [ "$GATE_RC" -eq 0 ]; then
+                SS_GATE_OK="$SS_GATE_OK '${gate#*|}'"
+            elif ! grep -q "bd migrate schema" <<<"$GATE_OUT"; then
+                SS_GATE_BAD="$SS_GATE_BAD '${gate#*|}'"
+            fi
+        done
+
+        ss_use "$PREV_BIN"
+        SS_PREV_LOCKED=""
+        ss_bd "$SS_A" list >/dev/null 2>&1 || SS_PREV_LOCKED="$SS_PREV_LOCKED alpha"
+        ss_bd "$SS_B" list >/dev/null 2>&1 || SS_PREV_LOCKED="$SS_PREV_LOCKED beta"
+        ss_use "$CAND_BIN"
+
+        SS_MIG_A=$(ss_bd "$SS_A" migrate schema 2>&1) && SS_MIG_RC=0 || SS_MIG_RC=$?
+        SS_MIG_B=$(ss_bd "$SS_B" migrate schema 2>&1) || SS_MIG_RC=1
+        if [ "$SS_MIG_RC" -eq 0 ]; then
+            pass "bd migrate schema succeeds in both projects"
+        else
+            fail "bd migrate schema fails on a shared-server project"
+        fi
+
+        if [ -n "$SS_GATE_BAD" ]; then
+            fail "Reads failed without consent guidance before migrate:$SS_GATE_BAD"
+        elif [ -n "$SS_PREV_LOCKED" ]; then
+            fail "Candidate reads changed the database before consent (old binary locked out:$SS_PREV_LOCKED)"
+        elif grep -qE 'applying [0-9]+ pending' <<<"$SS_MIG_A$SS_MIG_B" && [ -n "$SS_GATE_OK" ]; then
+            fail "Reads ran on a database with pending migrations before consent:$SS_GATE_OK"
+        else
+            pass "Reads before consent refuse with consent guidance (or nothing was pending)"
+        fi
+
+        A_LIST=$(ss_bd "$SS_A" list --all --json 2>/dev/null || echo "")
+        B_LIST=$(ss_bd "$SS_B" list --all --json 2>/dev/null || echo "")
+        SS_MISSING=""
+        for id in "$A1" "$A2" ${A3:+"$A3"} ${AE:+"$AE"} ${AK:+"$AK"}; do
+            ss_has "$A_LIST" "$id" || SS_MISSING="$SS_MISSING $id"
+        done
+        ss_has "$B_LIST" "$B1" || SS_MISSING="$SS_MISSING $B1"
+        if [ -z "$SS_MISSING" ]; then
+            pass "Every pre-upgrade issue visible in its own project"
+        else
+            fail "Pre-upgrade issues missing after upgrade:$SS_MISSING"
+        fi
+
+        if [ -n "$A_LIST" ] && [ -n "$B_LIST" ] && ! ss_has "$A_LIST" "$B1" && ! ss_has "$B_LIST" "$A1"; then
+            pass "Projects stay apart on the shared server (no cross-project rows)"
+        else
+            fail "A project's list failed or shows the other project's issues"
+        fi
+
+        A1_SHOW=$(ss_bd "$SS_A" show "$A1" 2>/dev/null || echo "")
+        SS_LOST=""
+        if $SS_LABEL && ! grep -qF "smoke-keep" <<<"$A1_SHOW"; then SS_LOST="$SS_LOST label"; fi
+        if $SS_COMMENT && ! grep -qF "smoke comment" <<<"$A1_SHOW"; then SS_LOST="$SS_LOST comment"; fi
+        if $SS_CHILD && ! grep -qF "\"parent\": \"$AE\"" <<<"$(ss_bd "$SS_A" show "$AK" --json 2>/dev/null)"; then SS_LOST="$SS_LOST parent"; fi
+        if $SS_CLOSED && ! grep -qF '"status": "closed"' <<<"$(ss_bd "$SS_A" show "$A3" --json 2>/dev/null)"; then SS_LOST="$SS_LOST closed-status"; fi
+        if [ -z "$A1_SHOW" ]; then
+            fail "bd show fails on a pre-upgrade issue"
+        elif [ -n "$SS_LOST" ]; then
+            fail "Lost in the upgrade:$SS_LOST"
+        else
+            pass "Label, comment, parent and closed status survive the upgrade (those the old binary wrote)"
+        fi
+
+        READY=$(ss_bd "$SS_A" ready --json 2>/dev/null || echo "")
+        if ! $SS_DEP; then
+            skip "dependency checks: old binary could not add a dependency"
+        elif [ -n "$READY" ] && ss_has "$READY" "$A1" && ! ss_has "$READY" "$A2"; then
+            pass "Dependency still blocks after upgrade (blocker ready, blocked not)"
+        else
+            fail "Blocking dependency not honored after upgrade"
+        fi
+
+        SS_SHOW=$(ss_bd "$SS_A" dolt show 2>/dev/null || echo "")
+        if [ "$(ss_bd "$SS_A" config get dolt.shared-server 2>/dev/null)" = "true" ] \
+            && [ "$(ss_bd "$SS_B" config get dolt.shared-server 2>/dev/null)" = "true" ] \
+            && grep -q "Mode: *shared server" <<<"$SS_SHOW"; then
+            pass "Both projects stay in shared-server mode"
+        else
+            fail "Shared-server mode lost after upgrade"
+        fi
+
+        if [ "$(git -C "$SS_A" config --get beads.role 2>/dev/null)" = maintainer ] \
+            && [ "$(git -C "$SS_B" config --get beads.role 2>/dev/null)" = maintainer ]; then
+            pass "beads.role preserved (maintainer) in both projects"
+        else
+            fail "beads.role changed after upgrade"
+        fi
+
+        # Writes: closing the blocker frees the blocked issue, and a new issue
+        # lands in its own project only.
+        B2=""
+        if ss_bd "$SS_A" close "$A1" >/dev/null 2>&1; then
+            B2=$(ss_new "$SS_B" --title "Beta after upgrade" --type task || true)
+        fi
+        READY=$(ss_bd "$SS_A" ready --json 2>/dev/null || echo "")
+        A_LIST=$(ss_bd "$SS_A" list --all --json 2>/dev/null || echo "")
+        if [ -n "$B2" ] && ss_has "$READY" "$A2" \
+            && ss_bd "$SS_B" show "$B2" >/dev/null 2>&1 \
+            && [ -n "$A_LIST" ] && ! ss_has "$A_LIST" "$B2"; then
+            pass "Writes after upgrade persist in the right project"
+        else
+            fail "Writes after upgrade failed or landed in the wrong project"
+        fi
+
+        # A re-run of `bd init` on an initialized project must keep its data,
+        # whether init refuses or not.
+        ss_bd "$SS_A" init --quiet --non-interactive --skip-hooks --skip-agents --shared-server --prefix alpha >/dev/null 2>&1 || true
+        A_LIST=$(ss_bd "$SS_A" list --all --json 2>/dev/null || echo "")
+        if ss_has "$A_LIST" "$A1" && ss_has "$A_LIST" "$A2"; then
+            pass "Re-running bd init keeps the data"
+        else
+            fail "Re-running bd init lost data on a shared-server project"
+        fi
+
+        if ss_doctor_clean "$SS_A" && ss_doctor_clean "$SS_B"; then
+            pass "bd doctor reports no errors in either project"
+        else
+            fail "bd doctor reports errors after the shared-server upgrade"
+        fi
+    fi
+
+    SS_PID=$(ss_server_pid || true)
+    ss_teardown
+    trap - EXIT
+    if { [ -n "$SS_PID" ] && kill -0 "$SS_PID" 2>/dev/null; } || ss_port_open "$SS_PORT"; then
+        fail "Shared server still running after teardown"
+    fi
     finish_scenario
 fi
 
@@ -661,6 +1000,12 @@ if [ $FAIL -eq 0 ]; then
     echo -e "  ${GREEN}All $TOTAL scenarios passed${NC}"
 else
     echo -e "  ${RED}$FAIL scenario(s) failed${NC} out of $TOTAL"
+fi
+if [ ${#SKIPPED[@]} -gt 0 ]; then
+    echo -e "  ${YELLOW}Skipped (not covered by this run):${NC}"
+    for s in "${SKIPPED[@]}"; do
+        echo -e "  ${YELLOW}- ${s}${NC}"
+    done
 fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
