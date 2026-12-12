@@ -26,6 +26,27 @@ func skipIfNoDolt(t *testing.T) {
 	}
 }
 
+// isolateDoltConfig gives the test a private dolt global config holding the
+// identity and switches that tools/bazel/test_env.sh writes, so a run outside
+// that wrapper neither needs the operator's dolt identity nor reads or writes
+// their ~/.dolt. The test and the Cache under test both run dolt with the
+// inherited environment, hence t.Setenv.
+func isolateDoltConfig(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".dolt"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"user.email":"test@beads.local","user.name":"beads-test","metrics.disabled":"true","versioncheck.disabled":"true"}`
+	if err := os.WriteFile(filepath.Join(root, ".dolt", "config_global.json"), []byte(config+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOLT_ROOT_PATH", root)
+	// Stops dolt forking a `dolt send-metrics` child that outlives the
+	// command and writes into root during TempDir cleanup.
+	t.Setenv("DOLT_DISABLE_EVENT_FLUSH", "1")
+}
+
 // TestEnsureRefusesOptionShapedSSHRemote pins that Ensure refuses an ssh://
 // URL whose user name ssh would read as an option before it creates the
 // cache entry or runs dolt: a committed config.yaml reaches Ensure through
@@ -128,6 +149,7 @@ func initDoltRemote(t *testing.T, dir string) string {
 
 func TestEnsureColdStart(t *testing.T) {
 	skipIfNoDolt(t)
+	isolateDoltConfig(t)
 	ctx := context.Background()
 
 	tmpDir := t.TempDir()
@@ -162,6 +184,7 @@ func TestEnsureColdStart(t *testing.T) {
 
 func TestEnsureWarmStart(t *testing.T) {
 	skipIfNoDolt(t)
+	isolateDoltConfig(t)
 	ctx := context.Background()
 
 	tmpDir := t.TempDir()
@@ -189,6 +212,7 @@ func TestEnsureWarmStart(t *testing.T) {
 
 func TestEvict(t *testing.T) {
 	skipIfNoDolt(t)
+	isolateDoltConfig(t)
 	ctx := context.Background()
 
 	tmpDir := t.TempDir()
@@ -217,6 +241,7 @@ func TestEvict(t *testing.T) {
 
 func TestPush(t *testing.T) {
 	skipIfNoDolt(t)
+	isolateDoltConfig(t)
 	ctx := context.Background()
 
 	tmpDir := t.TempDir()
@@ -301,6 +326,7 @@ func doltIn(t *testing.T, dir string, args ...string) string {
 // token that Push would publish; and it keeps both sides' rows.
 func TestEnsureRefreshMergeNamesTheTrackingRef(t *testing.T) {
 	skipIfNoDolt(t)
+	isolateDoltConfig(t)
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	remoteURL := initDoltRemote(t, filepath.Join(tmpDir, "remote"))
@@ -346,6 +372,7 @@ func TestEnsureRefreshMergeNamesTheTrackingRef(t *testing.T) {
 
 func TestEnsureFreshFor(t *testing.T) {
 	skipIfNoDolt(t)
+	isolateDoltConfig(t)
 	ctx := context.Background()
 
 	tmpDir := t.TempDir()
