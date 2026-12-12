@@ -1760,6 +1760,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the probe. A probe that does time out now says `dolt version` did not answer
   in time rather than telling you to install dolt.
 
+- **`POST /v0/beads/issues:sweep` protects live dependents when the body
+  omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
+  protection on every run, and a raw request that left the member out got
+  none: it deleted the closed parent of an open bead, which neither command
+  deletes. The member now defaults to `true` on every tier, as
+  `protect_referenced` does, and `protect_live_dependents: false` buys the
+  unprotected sweep. The Go client sends the member, a `false` included, to
+  every server that advertises `issues.sweep.liveDependents`, so a caller of
+  the Sweeper role that asks for no protection still gets none. A server
+  that advertises the token but predates this release, as 1.4.0-rc.1
+  through 1.4.0 do, still reads an absent member as `false`. No
+  capability tells the two defaults apart, only `bd_version`, so a raw
+  caller that depends on either answer sends the member. The `bd prune` of
+  those releases does not ask for the protection (see Changed)
+  and leaves the member out, so on a `bd connect` workspace whose `bd serve`
+  has this change it now gets the protected sweep, as the current `bd prune`
+  does, and reports the held-back count as `live_dependent_skipped` in
+  `--json`. `bd purge` already sent `true`.
+
 - **A claim's holder can close and hand off their own bead on a `bd connect`
   workspace.** A hosted gateway (Beads Cloud) stamps each write's actor with
   the caller's verified subject, so a claim's assignee is that subject
@@ -1948,9 +1967,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one missing from HEAD, it is the next version after HEAD's, its content
   hash matches the migration file, and every dirty table is one that
   migration touches), commits that step the way the interrupted pass would
-  have, and carries on. An uncommitted write that landed in one of the
-  step's tables after the kill cannot be told apart from the step's own
-  change, so it is committed with the step. Any other dirty working set is
+  have, and carries on. A step that writes `dolt_ignore` (0062 registers the
+  `events` pattern there) is committed with that table as well, so a second
+  kill no longer leaves a HEAD that claims 0062 without its pattern. An
+  uncommitted write that landed in one of the step's tables after the kill
+  cannot be told apart from the step's own change, so it is committed with
+  the step. Any other dirty working set is
   handled as before: it is refused when a pending migration touches one of
   its dirty tables, and otherwise the pass still runs and splits the step
   (a stranded 0073 beside an uncommitted `config` row still has its cursor
