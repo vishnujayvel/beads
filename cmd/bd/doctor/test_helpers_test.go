@@ -84,6 +84,26 @@ func dropDoctorTestDatabase(dbName string, port int) {
 	_, _ = db.ExecContext(ctx, "CALL dolt_purge_dropped_databases()")
 }
 
+// createEmptyDoctorTestDatabase creates a uniquely named database with no
+// tables on the suite's Dolt server, dropped when t ends.
+func createEmptyDoctorTestDatabase(t *testing.T, port int) string {
+	t.Helper()
+	dbName := fmt.Sprintf("doctest_empty_%d", time.Now().UnixNano())
+	db, err := sql.Open("mysql", doltutil.ServerDSN{Host: "127.0.0.1", Port: port, User: "root"}.String())
+	if err != nil {
+		t.Fatalf("open server: %v", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	//nolint:gosec // G201: dbName is generated above
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE `%s`", dbName)); err != nil {
+		t.Fatalf("create %s: %v", dbName, err)
+	}
+	t.Cleanup(func() { dropDoctorTestDatabase(dbName, port) })
+	return dbName
+}
+
 // newTestIssue creates a minimal test issue with the given ID.
 func newTestIssue(id string) *types.Issue {
 	return &types.Issue{

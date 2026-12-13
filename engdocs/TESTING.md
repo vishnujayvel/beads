@@ -352,8 +352,8 @@ sets it; the legacy GitHub proxied jobs retired in #7353 had no `socat`
 and left it unset.
 
 Under Bazel, `bazel test //... --config=doltserver` runs the Dolt-backed
-domain, uow, tracker, doctor/fix, protocol and testutil suites on the `local`
-backend (the `dolt-server` targets); they need no docker and execute
+domain, uow, tracker, doctor, doctor/fix, protocol and testutil suites on the
+`local` backend (the `dolt-server` targets); they need no docker and execute
 remotely with `--config=remote-exec`. No Bazel target uses the `container`
 backend; only a human's plain `go test` with docker and the pulled image
 exercises it.

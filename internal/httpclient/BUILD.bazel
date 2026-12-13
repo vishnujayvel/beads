@@ -357,7 +357,7 @@ sh_test(
 #
 # Its 6 shards are 6 of the dolt-race union's one-wave test actions
 # (scripts/bazel_dolt_race_test.go bazelDoltRaceTestActions; the union's
-# --jobs=70 in .bazelrc pays for them).
+# --jobs in .bazelrc pays for them).
 #
 # Tags:
 #   dolt-server: starts hermetic dolt sql-servers from the pinned dolt in the
