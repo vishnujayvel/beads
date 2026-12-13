@@ -1194,8 +1194,13 @@ var doltStopCmd = &cobra.Command{
 	Short:         "Stop the Dolt SQL server for this project",
 	Long: `Stop the dolt sql-server managed by beads for the current project.
 
-This sends a graceful shutdown signal. The server will restart automatically
-on the next bd command unless auto-start is disabled.
+This sends a graceful shutdown signal (SIGTERM). A managed proxied server's
+proxy then gives its Dolt backend SIGTERM and up to 5 seconds to exit, and
+bd sends SIGKILL to a proxy still running 30 seconds after its SIGTERM. On
+Windows the processes are terminated at once. When the command succeeds,
+the server's pid records are removed and its processes have exited. The
+server will restart automatically on the next bd command unless auto-start
+is disabled.
 
 For a managed proxied server, --force can recover unverifiable or legacy
 process records (both the proxy and its backend) only after each live process

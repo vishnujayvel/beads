@@ -32,6 +32,8 @@ func (h *Handle) Signal(sig os.Signal) error { return ErrUnsupported }
 
 func (h *Handle) Kill() error { return ErrUnsupported }
 
+func (h *Handle) Terminate() error { return ErrUnsupported }
+
 func (h *Handle) Close() error { return nil }
 
 // IsProcessGone reports false: ErrUnsupported is a capability statement, not

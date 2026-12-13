@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"regexp"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,6 +55,9 @@ func TestMain(m *testing.M) {
 // pass os.Args[0] as the dolt binary.
 const fakeDoltEnv = "BEADS_TEST_FAKE_DOLT"
 
+// fakeDoltTermMarkerEnv names the file the "termready" fake writes on SIGTERM.
+const fakeDoltTermMarkerEnv = "BEADS_TEST_FAKE_DOLT_TERM_MARKER"
+
 var fakeDoltPortRe = regexp.MustCompile(`(?m)^\s+port:\s*(\d+)`)
 
 // fakeDoltSlowBindDelay is how long the "slowbind" fake takes to reach its
@@ -68,7 +73,9 @@ const fakeDoltSlowBindDelay = 500 * time.Millisecond
 //   - "ready": listens and logs the ready line;
 //   - "slowbind": waits fakeDoltSlowBindDelay, as dolt's own startup does
 //     before its port check, then reports the port in use and exits 1 if
-//     another process holds it, or listens and logs the ready line.
+//     another process holds it, or listens and logs the ready line;
+//   - "termready": as "ready", and on SIGTERM writes "term" to the file
+//     fakeDoltTermMarkerEnv names and exits 0, as dolt's clean shutdown does.
 func fakeDolt(mode string, args []string) int {
 	if len(args) == 0 {
 		return 2
@@ -116,7 +123,16 @@ func fakeDolt(mode string, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if mode == "ready" || mode == "slowbind" {
+	if mode == "termready" {
+		terms := make(chan os.Signal, 1)
+		signal.Notify(terms, syscall.SIGTERM)
+		go func() {
+			<-terms
+			_ = os.WriteFile(os.Getenv(fakeDoltTermMarkerEnv), []byte("term"), 0o600)
+			os.Exit(0)
+		}()
+	}
+	if mode == "ready" || mode == "slowbind" || mode == "termready" {
 		fmt.Fprintln(os.Stderr, `level=info msg="Server ready. Accepting connections."`)
 	}
 	for {

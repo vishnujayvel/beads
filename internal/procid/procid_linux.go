@@ -120,6 +120,33 @@ func (h *Handle) Signal(sig os.Signal) error {
 // Kill sends SIGKILL to the verified process.
 func (h *Handle) Kill() error { return h.Signal(syscall.SIGKILL) }
 
+// Terminate sends SIGTERM to the verified process and returns without waiting
+// for it to exit, so the caller chooses the grace period. A target that has
+// already exited counts as success. It is not Signal(SIGTERM): that path
+// waits for a fatal signal to land and fails a target still shutting down.
+func (h *Handle) Terminate() error {
+	if h.pidfd < 0 {
+		return terminateVerified(h.pid, h.token)
+	}
+	if err := unix.PidfdSendSignal(h.pidfd, unix.SIGTERM, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("procid: pidfd signal %d: %w", h.pid, err)
+	}
+	return nil
+}
+
+// terminateVerified is Terminate's verify-then-signal form, with the same
+// small PID-reuse race as verifyThenSignal.
+func terminateVerified(pid int, tok Token) error {
+	match, err := Verify(pid, tok)
+	if err != nil || !match {
+		return err
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("procid: signal %d: %w", pid, err)
+	}
+	return nil
+}
+
 // Close releases the underlying pidfd, if one was opened.
 func (h *Handle) Close() error {
 	if h.pidfd < 0 {
