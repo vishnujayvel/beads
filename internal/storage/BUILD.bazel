@@ -64,6 +64,7 @@ go_library(
         "metadata_cas.go",
         "remote.go",
         "remote_ref.go",
+        "span_errors.go",
         "storage.go",
         "sync.go",
         "version_control.go",
@@ -76,6 +77,7 @@ go_library(
     deps = [
         "//internal/hooks",
         "//internal/storage/kvkeys",
+        "//internal/telemetry/spanerr",
         "//internal/types",
         "//issueops",
         "//journalops",

@@ -11,11 +11,11 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/issueops"
+	"github.com/steveyegge/beads/internal/telemetry/spanerr"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 )
@@ -227,8 +227,8 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		if err != nil {
 			result.Success = false
 			result.Error = fmt.Sprintf("pull failed: %v", err)
-			span.RecordError(err)
-			span.SetStatus(codes.Error, result.Error)
+			span.SetAttributes(attribute.String("sync.failed_phase", "pull"))
+			spanerr.Record(span, err)
 			return result, err
 		}
 		result.PullStats = *pullStats
@@ -245,8 +245,8 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 		if err != nil {
 			result.Success = false
 			result.Error = fmt.Sprintf("push failed: %v", err)
-			span.RecordError(err)
-			span.SetStatus(codes.Error, result.Error)
+			span.SetAttributes(attribute.String("sync.failed_phase", "push"))
+			spanerr.Record(span, err)
 			return result, err
 		}
 		result.PushStats = *pushStats

@@ -127,7 +127,9 @@ func TestRunHookReportsUnsupportedExecution(t *testing.T) {
 	})
 
 	runner := NewRunner(t.TempDir())
-	hookPath := "not-executable-on-wasm"
+	// A hook under the hooks directory, as Run builds it: the span names the
+	// hook, never the path (#8509).
+	hookPath := filepath.Join(t.TempDir(), HookOnCreate)
 	issue := &types.Issue{ID: "wasm-test"}
 	err := runner.runHook(
 		hookPath,
@@ -156,8 +158,9 @@ func TestRunHookReportsUnsupportedExecution(t *testing.T) {
 	}
 	wantAttributes := map[attribute.Key]string{
 		"hook.event":  EventCreate,
-		"hook.path":   hookPath,
+		"hook.name":   HookOnCreate,
 		"bd.issue_id": issue.ID,
+		"error.type":  "unsupported",
 	}
 	if len(gotAttributes) != len(wantAttributes) {
 		t.Errorf("span attributes = %v, want exactly %v", span.Attributes(), wantAttributes)
@@ -172,8 +175,8 @@ func TestRunHookReportsUnsupportedExecution(t *testing.T) {
 	if span.Status().Code != codes.Error {
 		t.Errorf("span status code = %v, want %v", span.Status().Code, codes.Error)
 	}
-	if span.Status().Description != errHookExecutionUnsupported.Error() {
-		t.Errorf("span status description = %q, want %q", span.Status().Description, errHookExecutionUnsupported)
+	if span.Status().Description != "unsupported" {
+		t.Errorf("span status description = %q, want the error class %q", span.Status().Description, "unsupported")
 	}
 
 	events := span.Events()
@@ -183,14 +186,14 @@ func TestRunHookReportsUnsupportedExecution(t *testing.T) {
 	if events[0].Name != "exception" {
 		t.Errorf("span event name = %q, want %q", events[0].Name, "exception")
 	}
-	var recordedError string
+	eventAttributes := make(map[attribute.Key]string, len(events[0].Attributes))
 	for _, attr := range events[0].Attributes {
-		if attr.Key == "exception.message" {
-			recordedError = attr.Value.AsString()
-			break
-		}
+		eventAttributes[attr.Key] = attr.Value.Emit()
 	}
-	if recordedError != errHookExecutionUnsupported.Error() {
-		t.Errorf("recorded error = %q, want %q", recordedError, errHookExecutionUnsupported)
+	if got := eventAttributes["exception.type"]; got != "unsupported" {
+		t.Errorf("exception.type = %q, want %q", got, "unsupported")
+	}
+	if msg, ok := eventAttributes["exception.message"]; ok {
+		t.Errorf("exception event carries exception.message %q; spans record the error class only", msg)
 	}
 }

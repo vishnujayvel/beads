@@ -281,6 +281,7 @@ release_cross_build(
         "//internal/storage/uowstore:uowstore",
         "//internal/storage/versioncontrolops:versioncontrolops",
         "//internal/storage:storage",
+        "//internal/telemetry/spanerr:spanerr",
         "//internal/telemetry:telemetry",
         "//internal/templates/agents:agents",
         "//internal/templates:templates",
