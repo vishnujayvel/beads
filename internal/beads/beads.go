@@ -1768,6 +1768,13 @@ func ResolveBeadsDirForRepo(repoPath string) string {
 	return FollowRedirect(localBeadsDir)
 }
 
+// GetWorktreeFallbackBeadsDirFrom is GetWorktreeFallbackBeadsDir for the git
+// worktree containing dir rather than the process cwd: the main checkout's
+// .beads, unresolved, or "" when dir is not in a linked worktree.
+func GetWorktreeFallbackBeadsDirFrom(dir string) string {
+	return worktreeFallbackBeadsDirForRepo(utils.CanonicalizePath(dir))
+}
+
 func worktreeFallbackBeadsDirForRepo(repoPath string) string {
 	cmd := exec.Command("git", "-C", repoPath, "rev-parse", "--git-dir", "--git-common-dir")
 	cmd.Env = gitenv.ScrubRouting(os.Environ())

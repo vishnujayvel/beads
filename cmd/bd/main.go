@@ -836,6 +836,62 @@ func loadServerModeFromConfig() error {
 	return loadServerModeFromBeadsDir(beads.FindBeadsDir())
 }
 
+// redirectSourceDirForSelection returns the .beads directory whose redirect
+// leads to the store this command selected, for preserveRedirectSourceDatabase,
+// or "" when there is none. Under bd -C the candidates are read from the -C
+// directory, as if bd ran there; otherwise from BEADS_DIR itself (a redirect
+// stub) and the cwd. A redirect counts only when its target is the store
+// BEADS_DIR names, so a redirect in the caller's repo cannot hand its source's
+// dolt_database to a different project's store (GH#8497).
+func redirectSourceDirForSelection() string {
+	selected := strings.TrimSpace(os.Getenv("BEADS_DIR"))
+	want := ""
+	if selected != "" {
+		want = utils.CanonicalizePath(followRedirectStub(selected))
+	}
+	for _, source := range redirectSourceCandidates(selected) {
+		target := followRedirectStub(source)
+		if source == "" || utils.PathsEqual(target, source) {
+			continue
+		}
+		if want == "" || utils.PathsEqual(utils.CanonicalizePath(target), want) {
+			return source
+		}
+	}
+	return ""
+}
+
+func redirectSourceCandidates(selected string) []string {
+	if dir := strings.TrimSpace(changeDir); dir != "" {
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			return nil
+		}
+		return []string{
+			beads.GetRedirectInfoFrom(absDir).LocalDir,
+			beads.GetWorktreeFallbackBeadsDirFrom(absDir),
+		}
+	}
+	return []string{
+		selected,
+		beads.GetRedirectInfo().LocalDir,
+		beads.GetDiscoveredRedirectInfo().LocalDir,
+	}
+}
+
+// followRedirectStub is beads.FollowRedirect for a directory that holds a
+// redirect file, and the directory itself otherwise, so probing a candidate
+// prints no redirect warnings for directories that are not stubs.
+func followRedirectStub(beadsDir string) string {
+	if beadsDir == "" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(beadsDir, beads.RedirectFileName)); err != nil {
+		return beadsDir
+	}
+	return beads.FollowRedirect(beadsDir)
+}
+
 func preserveRedirectSourceDatabase(beadsDir string) {
 	if beadsDir == "" || os.Getenv("BEADS_DOLT_SERVER_DATABASE") != "" {
 		return
@@ -866,16 +922,11 @@ func preserveRedirectSourceDatabase(beadsDir string) {
 // `bd doctor --db <name>` in a redirected repo; see
 // TestDoctorPersistentPreRunBareDBNameStillPreservesAmbientSourceDatabase.
 //
-// KNOWN GAP (be-bf75p): selectedNoDBBeadsDir honors a fourth route this
-// predicate does not — BEADS_DIR != "" -> beads.FindBeadsDir() (~line 551) —
-// so a BEADS_DIR naming a foreign target still inherits the ambient repo's
-// redirect-source database. Reproduces only inside a git repo, because
-// GetRedirectInfo reaches the ambient repo through findLocalBdsDirInRepo
-// (internal/beads/beads.go:394), which keys off git.GetRepoRoot() alone.
-// Emptiness is the wrong test for it: BEADS_DIR pre-set *to the redirect
-// target* is bd-wayc3's own case, where preservation is wanted, so the fix has
-// to compare BEADS_DIR against the redirect target rather than check that it
-// is unset. That comparison is be-bf75p's, not this PR's.
+// selectedNoDBBeadsDir honors a fourth route this predicate does not,
+// BEADS_DIR. Emptiness is the wrong test for it: BEADS_DIR pre-set *to the
+// redirect target* is bd-wayc3's own case, where preservation is wanted, so
+// redirectSourceDirForSelection compares BEADS_DIR against the redirect target
+// instead (be-bf75p, GH#8497).
 func explicitDBTargetGiven() bool {
 	return dbPath != "" || os.Getenv("BEADS_DB") != "" || os.Getenv("BD_DB") != ""
 }
@@ -1682,12 +1733,11 @@ var rootCmd = &cobra.Command{
 		// diagnoses against an unrelated rig's schema.
 		if skipsStoreInit {
 			// be-fyt round 1: only preserve when the caller did NOT name an
-			// explicit target. beads.GetRedirectInfo() always resolves from the
-			// ambient CWD repo's local .beads regardless of --db/BEADS_DIR
-			// (bd-wayc3), so calling it unconditionally let an explicit --db/
-			// BEADS_DB/BD_DB target's own database be silently shadowed by the
-			// ambient repo's unrelated redirect-source database — reopening
-			// be-xil's failure mode via a narrower trigger.
+			// explicit target. redirectSourceDirForSelection checks a redirect
+			// against BEADS_DIR only, not against --db/BEADS_DB/BD_DB, so
+			// without this guard an explicit --db/BEADS_DB/BD_DB target's own
+			// database could be shadowed by the ambient repo's unrelated
+			// redirect-source database, reopening be-xil's failure mode.
 			//
 			// Round 2 (review of PR #5774): the guard was spelled `dbPath == ""`,
 			// but dbPath is populated from BEADS_DB/BD_DB only when those are
@@ -1697,15 +1747,12 @@ var rootCmd = &cobra.Command{
 			// two disagreed. explicitDBTargetGiven now covers all three of the
 			// routes that populate dbPath/BEADS_DB/BD_DB.
 			//
-			// It does NOT cover selectedNoDBBeadsDir's fourth route, BEADS_DIR
-			// (~line 551), so the two predicates still disagree there and a
-			// foreign BEADS_DIR target inherits the ambient repo's
-			// redirect-source database — inside a git repo only. Measured, not
-			// assumed; tracked and specified as be-bf75p. See the KNOWN GAP
-			// paragraph on explicitDBTargetGiven for why emptiness is the wrong
-			// test and what the fix has to compare instead.
+			// selectedNoDBBeadsDir's fourth route, BEADS_DIR (bd -C sets it
+			// too), is covered by redirectSourceDirForSelection, which keeps
+			// the redirect only when it leads to the store BEADS_DIR names
+			// (be-bf75p, GH#8497).
 			if !explicitDBTargetGiven() {
-				preserveRedirectSourceDatabase(beads.GetRedirectInfo().LocalDir)
+				preserveRedirectSourceDatabase(redirectSourceDirForSelection())
 			}
 			beadsDir := selectedNoDBBeadsDir(cmd)
 			prepareSelectedNoDBContext(beadsDir)
@@ -1792,7 +1839,7 @@ var rootCmd = &cobra.Command{
 		// dolt_database, the source's database name would be lost. Capture it
 		// early and set BEADS_DOLT_SERVER_DATABASE so all store opens use it.
 		if dbPath == "" {
-			preserveRedirectSourceDatabase(beads.GetRedirectInfo().LocalDir)
+			preserveRedirectSourceDatabase(redirectSourceDirForSelection())
 		}
 
 		if dbPath == "" {
