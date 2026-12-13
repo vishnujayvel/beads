@@ -1741,6 +1741,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd federation status` labels ahead/behind counts it could not
+  refresh.** When the fetch for a remote failed, the command printed
+  `✗ Unreachable` next to `Ahead:` and `Behind:` counts that came from the
+  last time the remote was reached (fetch, push or clone), with nothing
+  saying they were old. Those counts now sit under a
+  `Sync:   not refreshed, showing last known counts` line. `--json` is
+  unchanged; `Reachable: false` already marks them (GH#6106).
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

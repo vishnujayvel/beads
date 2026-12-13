@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -358,12 +359,7 @@ func runFederationStatus(cmd *cobra.Command, args []string) error {
 			fmt.Printf("    %s Unreachable: %s\n", ui.RenderFail("✗"), ps.ReachError)
 		}
 
-		if status.LocalAhead >= 0 {
-			fmt.Printf("    Ahead:  %d commits\n", status.LocalAhead)
-			fmt.Printf("    Behind: %d commits\n", status.LocalBehind)
-		} else {
-			fmt.Printf("    Sync:   %s\n", ui.RenderMuted("not fetched yet"))
-		}
+		writeFederationPeerCounts(os.Stdout, status, ps.Reachable)
 
 		if !status.LastSync.IsZero() {
 			fmt.Printf("    Last sync: %s\n", status.LastSync.Format("2006-01-02 15:04:05"))
@@ -375,6 +371,24 @@ func runFederationStatus(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 	}
 	return nil
+}
+
+// federationStaleCountsNote labels counts this run could not refresh.
+const federationStaleCountsNote = "not refreshed, showing last known counts"
+
+// writeFederationPeerCounts prints a peer's ahead/behind lines. The counts come
+// from the local remote-tracking ref, so when this run's fetch failed they are
+// as old as that ref and are labeled as such (GH#6106).
+func writeFederationPeerCounts(w io.Writer, status *storage.SyncStatus, refreshed bool) {
+	if status.LocalAhead < 0 {
+		fmt.Fprintf(w, "    Sync:   %s\n", ui.RenderMuted("not fetched yet"))
+		return
+	}
+	if !refreshed {
+		fmt.Fprintf(w, "    Sync:   %s\n", ui.RenderMuted(federationStaleCountsNote))
+	}
+	fmt.Fprintf(w, "    Ahead:  %d commits\n", status.LocalAhead)
+	fmt.Fprintf(w, "    Behind: %d commits\n", status.LocalBehind)
 }
 
 func runFederationAddPeer(cmd *cobra.Command, args []string) error {
