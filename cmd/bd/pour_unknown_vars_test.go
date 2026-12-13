@@ -83,6 +83,7 @@ func TestCheckPourVarsRejectsUnknownVars(t *testing.T) {
 		vars        map[string]string
 		wantErr     bool
 		wantInError []string
+		wantWarn    []string
 	}{
 		{
 			name:     "declared var is accepted",
@@ -221,31 +222,65 @@ func TestCheckPourVarsRejectsUnknownVars(t *testing.T) {
 			wantInError: []string{"team", "takes no variables"},
 		},
 		{
-			// A DB-loaded proto has no formula behind it, so its [vars]
-			// declarations are gone: a declared var that was never written into
-			// a substituted field cannot be told apart from a typo, and
-			// refusing it would break a pour that works today. (Its text
-			// handlebars are all REQUIRED - the nil-VarDefs legacy path in
-			// extractRequiredVariables - so component must be supplied; the
-			// point of the case is gate_repo, which nothing in the subgraph
-			// mentions.)
-			name:     "db-loaded proto accepts a name it cannot vouch for",
+			// component is required (nil-VarDefs legacy path); gate_repo is
+			// the point of the case.
+			name:     "db-loaded root warns about a name nothing in it uses",
 			subgraph: dbVarSubgraph("build {{component}}"),
 			vars:     map[string]string{"component": "core", "gate_repo": "owner/repo"},
+			wantWarn: []string{"have no effect: gate_repo (available: component)", "loaded from the database"},
 		},
 		{
-			// One DB-loaded --attach proto is enough: the name could belong to
-			// it, so no name in the pour can be refused.
-			name:     "a db-loaded attachment stands the check down for the whole pour",
+			name:     "db-loaded root with no placeholders says so",
+			subgraph: dbVarSubgraph("no placeholders here"),
+			vars:     map[string]string{"zzz": "1"},
+			wantWarn: []string{"have no effect: zzz (this proto has no {{placeholders}})"},
+		},
+		{
+			name:     "db-loaded root is silent when every name is used",
+			subgraph: dbVarSubgraph("build {{component}}"),
+			vars:     map[string]string{"component": "core"},
+		},
+		{
+			// GH#7080 case F.
+			name:        "a db-loaded attachment does not stand the check down",
+			subgraph:    varSubgraph("build {{component}}", defaulted),
+			attached:    []*TemplateSubgraph{dbVarSubgraph("deploy to {{cluster}}")},
+			vars:        map[string]string{"cluster": "prod", "anything": "x"},
+			wantErr:     true,
+			wantInError: []string{"unknown variables: anything", "available: cluster, component"},
+		},
+		{
+			name:     "a name only a db-loaded attachment uses is accepted",
 			subgraph: varSubgraph("build {{component}}", defaulted),
 			attached: []*TemplateSubgraph{dbVarSubgraph("deploy to {{cluster}}")},
-			vars:     map[string]string{"cluster": "prod", "anything": "x"},
+			vars:     map[string]string{"cluster": "prod"},
+		},
+		{
+			name:     "a name only a db-loaded attachment's label uses is accepted",
+			subgraph: varSubgraph("build {{component}}", defaulted),
+			attached: []*TemplateSubgraph{{Issues: []*types.Issue{{ID: "a-1", Title: "attach", Labels: []string{"team:{{team}}"}}}}},
+			vars:     map[string]string{"team": "core"},
 		},
 	}
 
+	setQuietForTest(t, false)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := checkPourVars(tt.subgraph, tt.attached, tt.vars)
+			var err error
+			_, stderr := captureStdio(t, func() {
+				err = checkPourVars(tt.subgraph, tt.attached, tt.vars)
+				if err == nil {
+					persistedRootUnusedVars(tt.subgraph, tt.attached, tt.vars).print()
+				}
+			})
+			if len(tt.wantWarn) == 0 && stderr != "" {
+				t.Errorf("checkPourVars() wrote %q to stderr, want nothing", stderr)
+			}
+			for _, want := range tt.wantWarn {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("checkPourVars() stderr = %q, want it to contain %q", stderr, want)
+				}
+			}
 			if tt.wantErr && err == nil {
 				t.Fatalf("checkPourVars() = nil, want an unknown-variable error")
 			}
@@ -350,5 +385,46 @@ func TestCheckRequiredVarsRejectsUnknownVars(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "compnent") {
 		t.Errorf("checkRequiredVars() error = %q, want it to name the unknown var", err)
+	}
+}
+
+func setQuietForTest(t *testing.T, quiet bool) {
+	t.Helper()
+	oldQuiet := quietFlag
+	quietFlag = quiet
+	t.Cleanup(func() { quietFlag = oldQuiet })
+}
+
+// --quiet silences the notice for a DB-loaded root.
+func TestPersistedRootUnusedVarsRespectsQuiet(t *testing.T) {
+	setQuietForTest(t, true)
+	_, stderr := captureStdio(t, func() {
+		persistedRootUnusedVars(dbVarSubgraph("no placeholders here"), nil, map[string]string{"zzz": "1"}).print()
+	})
+	if stderr != "" {
+		t.Errorf("print() wrote %q under --quiet, want nothing", stderr)
+	}
+}
+
+// bd mol wisp checks through checkRequiredVars: a DB-loaded root passes and
+// gets the notice; a cooked root still refuses.
+func TestCheckRequiredVarsPersistedRootWarns(t *testing.T) {
+	setQuietForTest(t, false)
+	vars := map[string]string{"component": "core", "zzz": "1"}
+	db := dbVarSubgraph("build {{component}}")
+	if err := checkRequiredVars(db, vars); err != nil {
+		t.Fatalf("checkRequiredVars(db-loaded) = %v, want nil", err)
+	}
+	_, stderr := captureStdio(t, func() { persistedRootUnusedVars(db, nil, vars).print() })
+	if !strings.Contains(stderr, "have no effect: zzz (available: component)") {
+		t.Errorf("stderr = %q, want the notice naming zzz", stderr)
+	}
+
+	cooked := varSubgraph("build {{component}}", map[string]formula.VarDef{"component": {}})
+	if err := checkRequiredVars(cooked, vars); err == nil || !strings.Contains(err.Error(), "unknown variables: zzz") {
+		t.Errorf("checkRequiredVars(cooked) = %v, want the unknown-variable refusal", err)
+	}
+	if n := persistedRootUnusedVars(cooked, nil, vars); len(n.unknown) != 0 {
+		t.Errorf("persistedRootUnusedVars(cooked) = %+v, want empty", n)
 	}
 }

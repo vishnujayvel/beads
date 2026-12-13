@@ -63,6 +63,29 @@ func TestProxiedServerPour(t *testing.T) {
 		}
 	})
 
+	// GH#7080: a DB-loaded root is not refused, and the notice is printed once
+	// even though the check runs inside the pour's retried transaction.
+	t.Run("db_proto_unknown_variable_warns_once", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "pouw")
+		proto := bdProxiedCreate(t, bd, p.dir, "Proto for {{env}}", "--type", "epic", "--label", "template")
+		bdProxiedCreate(t, bd, p.dir, "Deploy to {{env}}", "--type", "task", "--parent", proto.ID)
+
+		stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "mol", "pour", proto.ID, "--var", "env=prod", "--var", "zzz=1", "--json")
+		if err != nil {
+			t.Fatalf("bd mol pour: %v\nstdout:%s\nstderr:%s", err, stdout, stderr)
+		}
+		if got := strings.Count(stderr, "These variables have no effect: zzz (available: env)"); got != 1 {
+			t.Errorf("notice printed %d times, want 1; stderr:\n%s", got, stderr)
+		}
+		var got struct {
+			Created int `json:"created"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+		}
+	})
+
 	t.Run("attach_bonds_second_proto", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "poua")

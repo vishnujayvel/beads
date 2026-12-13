@@ -82,6 +82,7 @@ func runWispCreateProxiedServer(ctx context.Context, in wispCreateInput) error {
 	if err := checkRequiredVars(subgraph, vars); err != nil {
 		return handleVarErrorWithHint(err, firstMissingVar(subgraph, vars))
 	}
+	persistedRootUnusedVars(subgraph, nil, vars).print()
 
 	if in.dryRun {
 		renderWispCreateDryRun(protoID, subgraph, vars, in.rootOnly)

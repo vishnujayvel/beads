@@ -54,6 +54,8 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 		return HandleError("%v", err)
 	}
 
+	// Set on every attempt and printed once after the transaction settles.
+	var unusedVars unusedVarsNotice
 	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (pourProxiedResult, string, error) {
 		w := newUOWMolWriter(uw)
 
@@ -112,6 +114,7 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 		if err := checkPourVars(subgraph, attachSubgraphs, vars); err != nil {
 			return pourProxiedResult{}, "", err
 		}
+		unusedVars = persistedRootUnusedVars(subgraph, attachSubgraphs, vars)
 
 		if in.dryRun {
 			var previews []pourAttachPreview
@@ -153,6 +156,7 @@ func runPourProxiedServer(ctx context.Context, in pourInput) error {
 	if err != nil {
 		return HandleError("%v", err)
 	}
+	unusedVars.print()
 	if res.spawn == nil {
 		return nil
 	}

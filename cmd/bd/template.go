@@ -81,7 +81,8 @@ type TemplateSubgraph struct {
 	// does take no variables. Persistence, by contrast, drops the declarations
 	// entirely, so a var the formula declared but never wrote into a
 	// substituted field becomes indistinguishable from a typo - which is why
-	// checkUnknownVars stands down rather than guessing when this is false.
+	// checkUnknownVars only warns, rather than refusing, when no participant
+	// in a pour has this set.
 	DeclaredVarsKnown bool
 }
 
