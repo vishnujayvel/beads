@@ -62,6 +62,15 @@ func normalizeAssigneeInput(v string) string {
 	return v
 }
 
+// checkUpdateTitle refuses a whitespace-only --title. Any other title is
+// stored as given, as create stores it (#6074).
+func checkUpdateTitle(title string) error {
+	if strings.TrimSpace(title) == "" {
+		return HandleErrorRespectJSON("title cannot be empty or whitespace-only")
+	}
+	return nil
+}
+
 func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, error) {
 	in := &updateInput{fields: map[string]any{}}
 
@@ -91,9 +100,8 @@ func gatherUpdateInput(ctx context.Context, cmd *cobra.Command) (*updateInput, e
 	}
 	if cmd.Flags().Changed("title") {
 		title, _ := cmd.Flags().GetString("title")
-		title = strings.TrimSpace(title)
-		if title == "" {
-			return nil, HandleErrorRespectJSON("title cannot be empty")
+		if err := checkUpdateTitle(title); err != nil {
+			return nil, err
 		}
 		in.fields["title"] = title
 	}
