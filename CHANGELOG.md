@@ -1741,6 +1741,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd update <id> --if-assignee/--if-status/--if-revision` with no field
+  to change is refused on every route.** The direct route printed "No
+  updates specified" and exited 0 before it checked the guard, while the
+  proxied route refused the same command. Both now refuse it with the
+  guard's "require at least one field update" error, exit 1, and an
+  invalid `--if-status` or malformed `--if-revision` is named even when
+  nothing else is set (#6165).
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

@@ -103,4 +103,25 @@ func TestProxiedServerUpdateIfGuards(t *testing.T) {
 			t.Errorf("expected the --claim exclusion in the error, got:\n%s", out)
 		}
 	})
+
+	// The direct route answers the same way (TestEmbeddedUpdateIfGuardsFlagValidation,
+	// GH#6165).
+	for _, guard := range [][]string{
+		{"--if-assignee", ""},
+		{"--if-status", "open"},
+		{"--if-revision", "1"},
+	} {
+		t.Run("guard_without_any_update_rejected_"+strings.TrimPrefix(guard[0], "--"), func(t *testing.T) {
+			t.Parallel()
+			p := newSharedProxiedProject(t, bd, "ugn")
+			issue := bdProxiedCreate(t, bd, p.dir, "Bare guard via proxy")
+			out, code := bdProxiedUpdateFailCode(t, bd, p.dir, append([]string{issue.ID}, guard...)...)
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1\n%s", code, out)
+			}
+			if !strings.Contains(out, guardNeedsFieldUpdateMessage) {
+				t.Errorf("expected %q in the error, got:\n%s", guardNeedsFieldUpdateMessage, out)
+			}
+		})
+	}
 }
