@@ -565,7 +565,7 @@ acceptance = "Council review passes with no unaddressed critical/high findings, 
 id = "human-review"
 title = "Maintainer review gate for #{{issue_number}}"
 needs = ["council-review"]
-type = "human"
+labels = ["human"]
 description = """A human maintainer reviews the changes before PR creation.
 
 Present to the reviewer (choose the format that best fits the change size):
