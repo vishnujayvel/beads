@@ -15,7 +15,6 @@ type DoltVersionControlSQLRepository interface {
 	Remote(ctx context.Context, args ...string) error
 	Fetch(ctx context.Context, args ...string) error
 	Push(ctx context.Context, args ...string) error
-	Pull(ctx context.Context, args ...string) error
 	Clone(ctx context.Context, args ...string) error
 }
 
@@ -53,7 +52,9 @@ func (i *doltVersionControlSQLRepository) Remote(ctx context.Context, args ...st
 	return i.call(ctx, "DOLT_REMOTE", args...)
 }
 
-// Fetch/Push/Pull/Clone run remote-touching statements. The Runner behind
+// Fetch/Push/Clone run remote-touching statements. There is no Pull:
+// DOLT_PULL's merge commit quotes the stored remote URL, credentials included
+// (bd-e2q8zs, #8434); fetch, then Merge the tracking ref. The Runner behind
 // this repository is a connection to the dolt sql-server, so the git-protocol
 // env guards live where the git plumbing actually spawns: in the server's
 // environment (doltserver.ServerSpawnEnv) — not on bd's process env. If a
@@ -66,10 +67,6 @@ func (i *doltVersionControlSQLRepository) Fetch(ctx context.Context, args ...str
 
 func (i *doltVersionControlSQLRepository) Push(ctx context.Context, args ...string) error {
 	return i.call(ctx, "DOLT_PUSH", args...)
-}
-
-func (i *doltVersionControlSQLRepository) Pull(ctx context.Context, args ...string) error {
-	return i.call(ctx, "DOLT_PULL", args...)
 }
 
 func (i *doltVersionControlSQLRepository) Clone(ctx context.Context, args ...string) error {
