@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
@@ -243,6 +244,17 @@ func runTagProxiedServer(ctx context.Context, id, label string) error {
 		return HandleErrorRespectJSON("tag %s: %v", id, err)
 	}
 	details, err := reader.Get(ctx, issueops.GetRequest{ID: id})
+	if errors.Is(err, storage.ErrNotFound) {
+		// The direct route resolves a prefixless or abbreviated id (GH#8692).
+		resolved, rerr := proxiedResolveMissedArg(ctx, id, resolveProxiedArgID)
+		if rerr != nil {
+			return HandleErrorRespectJSON("tag %s: resolving %s: %s", id, id, remedy.PrintedMessage(rerr))
+		}
+		if resolved != id {
+			id = resolved
+			details, err = reader.Get(ctx, issueops.GetRequest{ID: id})
+		}
+	}
 	if errors.Is(err, storage.ErrNotFound) {
 		return HandleErrorRespectJSON("tag %s: issue %s not found", id, id)
 	}

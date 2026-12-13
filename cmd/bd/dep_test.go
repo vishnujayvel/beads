@@ -1265,7 +1265,8 @@ func TestDepRoutedTargetOpensReadOnly(t *testing.T) {
 // TestDepAddProxiedServerRoutedTargetIsNotUnverified covers the routed
 // answers of the proxied unresolved-target notice (GH#6556), which the
 // stub-server pins in dep_add_target_test.go cannot reach: the proxied writers
-// resolve no IDs, so once the server has missed a cross-prefix target,
+// store an unresolved cross-prefix target as typed, so once the server has
+// missed it,
 // proxiedDepTargetMiss follows a prefix route itself. A target the routed rig
 // holds is no typo and gets no notice; one the rig misses is reported as not
 // found, not as a lookup that failed. The server stores the target as typed,

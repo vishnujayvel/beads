@@ -112,6 +112,9 @@ func applyUpdateProxiedOne(ctx context.Context, id string, in *updateInput) (*ty
 	if err != nil || fail != nil {
 		return nil, fail, err
 	}
+	// The pre-read resolved a prefixless or abbreviated argument (GH#8692): the
+	// write, its provenance and every line below name the canonical id.
+	id = before.ID
 	patch, err := proxiedUpdatePatch(in, before)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error updating %s: %v\n", id, err)
@@ -210,6 +213,19 @@ func proxiedUpdateTarget(ctx context.Context, id string, in *updateInput) (*type
 		return nil, &updateIDFailure{ID: id, Error: fmt.Sprintf("resolving issue: %v", err)}, nil
 	}
 	details, err := rd.Get(ctx, issueops.GetRequest{ID: id})
+	if errors.Is(err, issueops.ErrNotFound) {
+		// The direct route resolves a prefixless or abbreviated id (GH#8692);
+		// an ambiguous id or a failed search is reported below like any other
+		// resolution error, while a resolver that cannot run leaves the
+		// not-found standing.
+		resolved, rerr := proxiedResolveMissedArg(ctx, id, resolveProxiedArgID)
+		switch {
+		case rerr != nil:
+			err = rerr
+		case resolved != id:
+			details, err = rd.Get(ctx, issueops.GetRequest{ID: resolved})
+		}
+	}
 	if err != nil {
 		// A guarded update that lost to a concurrent `bd delete` committing
 		// before this pre-read is the same lost race as one committing inside
@@ -237,10 +253,10 @@ func proxiedUpdateTarget(ctx context.Context, id string, in *updateInput) (*type
 	// mc-zndi7.74: also skipped when this pre-read is already stale against an
 	// active --if-revision guard — see ifRevisionAlreadyStale's doc.
 	if newAssignee, ok := in.fields["assignee"].(string); ok && in.ifAssignee == nil && !in.claim && !ifRevisionAlreadyStale(current, in.ifRevision) {
-		if err := validateIssueReassignable(id, current, currentActor(), newAssignee,
+		if err := validateIssueReassignable(current.ID, current, currentActor(), newAssignee,
 			proxiedClaimPoolAliases(ctx), in.force); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", err)
-			return nil, &updateIDFailure{ID: id, Error: err.Error()}, nil
+			return nil, &updateIDFailure{ID: current.ID, Error: err.Error()}, nil
 		}
 	}
 	return current, nil, nil

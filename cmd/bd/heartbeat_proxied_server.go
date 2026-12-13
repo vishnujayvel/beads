@@ -13,7 +13,8 @@ import (
 )
 
 // runHeartbeatProxied is bd heartbeat on the proxied-server plane: the id is
-// resolved exactly, on either plane, in a read unit of work of its own, and
+// resolved as on the direct route (GH#8692), on either plane, in a read unit
+// of work of its own, and
 // the refresh goes through the provider's OWN Heartbeater accessor (the
 // capability the uow leg commits with RunTxScoped: a refresh names no tables
 // and takes its SQL-only form, so it mints exactly ZERO Dolt commits,
@@ -49,7 +50,7 @@ func proxiedHeartbeatTarget(ctx context.Context, id string) (*types.Issue, error
 		return nil, err
 	}
 	defer uw.Close(ctx)
-	issue, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	issue, _, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, HandleErrorRespectJSON("issue %s not found", id)
 	}

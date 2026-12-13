@@ -167,6 +167,7 @@
 34 17 TestProxiedServerServeModeGate
 34 17 TestProxiedServerTemplateGuardAcrossWriteVerbs
 
+34 18 TestProxiedServerAmbiguousPartialIDMutations
 34 18 TestProxiedServerClose3
 34 18 TestProxiedServerCount
 34 18 TestProxiedServerCountIncludeInfra
@@ -303,4 +304,5 @@
 34 34 TestProxiedServerEdit
 34 34 TestProxiedServerEpic
 34 34 TestProxiedServerLink
+34 34 TestProxiedServerPrefixlessIDMutations
 34 34 TestProxiedServerServeReadRevision

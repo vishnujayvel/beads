@@ -49,7 +49,9 @@ func runUnclaimProxiedServer(ctx context.Context, args []string, reason string, 
 	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (unclaimProxiedResult, string, error) {
 		var r unclaimProxiedResult
 		for _, id := range args {
-			issue, _, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+			// A retried attempt resolves again, and an abbreviation's
+			// partial-id notice prints once per attempt.
+			issue, _, rerr := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 			if errors.Is(rerr, storage.ErrNotFound) {
 				r.errs = append(r.errs, fmt.Sprintf("Error resolving %s: not found", id))
 				continue

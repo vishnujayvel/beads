@@ -95,6 +95,23 @@ func runDeleteProxiedServer(cmd *cobra.Command, ctx context.Context, args []stri
 	}
 	in.ifRevision = ifRevision
 
+	// The role takes exact ids. Resolve under the direct route's exact rule
+	// (resolveAndGetIssueForMutationExact, GH#8692): a prefixless full id names
+	// its row, while an abbreviation or an ambiguous id refuses the whole
+	// command before anything is previewed or deleted. A miss stays as typed
+	// and the role reports it.
+	resolved, err := proxiedResolveArgIDs(ctx, in.ids, resolveProxiedArgIDExact)
+	if err != nil {
+		if reported, ok := reportIfRevisionTargetGone("deleting", in.ids[0], err, ifRevision); ok {
+			return reported
+		}
+		if refusal := deleteAbbreviationRefusal(err); refusal != nil {
+			return HandleErrorRespectJSON("%v", refusal)
+		}
+		return HandleErrorRespectJSON("%v", err)
+	}
+	in.ids = uniqueStrings(resolved)
+
 	deleter, err := proxiedDeleter()
 	if err != nil {
 		return HandleError("%v", err)

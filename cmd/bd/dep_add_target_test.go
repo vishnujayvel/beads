@@ -396,7 +396,8 @@ func newDepAddCommandForTest() *cobra.Command {
 
 // TestDepAddProxiedServerRefusesDepsSpecTarget pins the refusal on the proxied
 // route, where be-gmdx5 survived the original fix: usesProxiedServer() is
-// consulted before any flag handling (dep.go), this path resolves no IDs, and
+// consulted before any flag handling (dep.go), the refusal runs before any ID
+// is resolved, and
 // nothing below it validates target shape — ExecuteAddDependencies classifies by
 // ExtractPrefix alone (internal/storage/issueops/dependency_editor.go). Without
 // the refusal the identical invocation that now errors in direct mode stores the
@@ -637,6 +638,22 @@ func (s proxiedDepAddIssues) GetIssue(_ context.Context, id string) (*types.Issu
 	return nil, fmt.Errorf("get %s: %w", id, sql.ErrNoRows)
 }
 
+// SearchIssues and SearchIssueIDs answer the id resolver an exact miss runs:
+// nothing matches beyond present.
+func (s proxiedDepAddIssues) SearchIssues(_ context.Context, _ string, filter types.IssueFilter) (domain.SearchPage, error) {
+	var page domain.SearchPage
+	for _, id := range filter.IDs {
+		if s.present[id] {
+			page.Items = append(page.Items, &types.Issue{ID: id})
+		}
+	}
+	return page, s.hardErr
+}
+
+func (s proxiedDepAddIssues) SearchIssueIDs(context.Context, string, types.IssueFilter) ([]string, error) {
+	return nil, s.hardErr
+}
+
 func (s proxiedDepAddIssues) GetWisp(_ context.Context, id string) (*types.Issue, error) {
 	if s.hardErr != nil {
 		return nil, s.hardErr
@@ -694,7 +711,8 @@ func proxiedDepAddCmd(t *testing.T) *cobra.Command {
 }
 
 // TestDepAddProxiedServerWarnsOnUnresolvedTarget is the proxied route's pin
-// for GH#6556. The proxied writers resolve no IDs, so the server stored a bare
+// for GH#6556. The proxied writers store an unresolved cross-prefix target as
+// typed, so the server stored a bare
 // cross-prefix typo with a success line and no notice while the direct route
 // warned about the same input. The notice has to come from a lookup after the
 // write and not from the prefix alone: a cross-prefix target the server holds
