@@ -10,8 +10,8 @@
 // proxy for per-case request diagnostics) and three workspaces: the served
 // workspace S, an embedded twin T and an embedded oracle O. works cases run on
 // S and T and must agree; refuses and pending-ruling cases run on S, must not
-// write it (checked: the server's HEAD and working set, its config and wisps
-// by content, and S's .beads; frontDoorStoreState says what is not compared),
+// write it (checked: the server's HEAD, working set and working root, its
+// config and wisps by content, and S's .beads; see frontDoorStoreState),
 // and run on O only to prove the argv is not broken. So S and T stay
 // identical by construction and no case's outcome depends on its order in its
 // part.
@@ -352,17 +352,15 @@ func testConnectFrontDoorMatrix(t *testing.T, part int) {
 }
 
 // frontDoorStoreState is what the no-write check compares on the server's
-// store: its HEAD (commit and root hashes), its working-set status, and the
-// contents of two places those miss. The config table (where kv and config
-// writes land) stays dirty for the whole part, since the server's own setup
-// and seed_kv never commit, so status alone cannot see a further uncommitted
-// write to it; and the wisp tables are dolt_ignore'd (migration 0019), so a
-// wisp write reaches neither HEAD nor status. Of those tables only the wisps
-// and their labels are compared. The other dolt_ignore'd tables (the wisps'
-// dependencies, comments and events, events, leases, bd_events_journal and
-// bd_events_seq; internal/storage/schema's doltIgnorePatterns) are not, so a
-// refusal that wrote only to them would pass.
-type frontDoorStoreState struct{ head, status, config, wisps string }
+// store: its HEAD (commit and root hashes), its working-set status, and its
+// working root's hash (DOLT_HASHOF_DB()), which moves on any write to any
+// table. That hash is what sees a write to a dolt_ignore'd table (the wisps
+// and their comments, dependencies and events, events, leases, the events
+// journal; internal/storage/schema's doltIgnorePatterns), which reaches
+// neither HEAD nor status. The config table (where kv and config writes land)
+// and the wisps with their labels are also kept by content, so a diff there
+// says what was written.
+type frontDoorStoreState struct{ head, status, working, config, wisps string }
 
 func frontDoorStoreStateOf(store *embeddeddolt.EmbeddedDoltStore) (frontDoorStoreState, error) {
 	ctx := context.Background()
@@ -375,6 +373,10 @@ func frontDoorStoreStateOf(store *embeddeddolt.EmbeddedDoltStore) (frontDoorStor
 		return frontDoorStoreState{}, err
 	}
 	status, err := json.Marshal(st)
+	if err != nil {
+		return frontDoorStoreState{}, err
+	}
+	working, err := store.GetStateHash(ctx)
 	if err != nil {
 		return frontDoorStoreState{}, err
 	}
@@ -406,7 +408,7 @@ func frontDoorStoreStateOf(store *embeddeddolt.EmbeddedDoltStore) (frontDoorStor
 	if err != nil {
 		return frontDoorStoreState{}, err
 	}
-	return frontDoorStoreState{head: commit + "/" + root, status: string(status), config: string(config), wisps: string(wispState)}, nil
+	return frontDoorStoreState{head: commit + "/" + root, status: string(status), working: working, config: string(config), wisps: string(wispState)}, nil
 }
 
 // frontDoorStoreDiff names what changed between two states; "" when nothing.
@@ -415,6 +417,7 @@ func frontDoorStoreDiff(before, after frontDoorStoreState) string {
 	for _, f := range []struct{ name, a, b string }{
 		{"HEAD", before.head, after.head},
 		{"status", before.status, after.status},
+		{"working root", before.working, after.working},
 		{"config", before.config, after.config},
 		{"wisps", before.wisps, after.wisps},
 	} {
@@ -986,5 +989,47 @@ func frontDoorFirstDiff(path string, a, b any) (string, any, any, bool) {
 			return "", nil, nil, true
 		}
 		return path, a, b, false
+	}
+}
+
+// The no-write check sees a write that lands only in a dolt_ignore'd table:
+// a wisp's comment moves neither HEAD, status, config nor the wisps and their
+// labels (gastownhall/beads#8305).
+func TestE2E_ConnectFrontDoorStoreStateSeesIgnoredTableWrites(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	ctx := context.Background()
+	store, err := embeddeddolt.Open(ctx, t.TempDir(), e2eDatabase, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.SetConfig(ctx, "issue_prefix", "e2e"); err != nil {
+		t.Fatal(err)
+	}
+	wisp := &types.Issue{ID: "e2e-sswisp", Title: "state wisp", IssueType: types.TypeTask, Status: types.StatusOpen, Priority: 2, Ephemeral: true}
+	if err := store.CreateIssue(ctx, wisp, "e2e"); err != nil {
+		t.Fatal(err)
+	}
+	state := func() frontDoorStoreState {
+		t.Helper()
+		s, err := frontDoorStoreStateOf(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	if d := frontDoorStoreDiff(before, state()); d != "" {
+		t.Fatalf("two reads with no write in between differ: %s", d)
+	}
+	if _, err := store.AddIssueComment(ctx, wisp.ID, "e2e", "probe wisp comment"); err != nil {
+		t.Fatal(err)
+	}
+	after := state()
+	if before.head != after.head || before.status != after.status || before.config != after.config || before.wisps != after.wisps {
+		t.Fatalf("the wisp comment moved more than the working root, so it no longer isolates a dolt_ignore'd write: %s", frontDoorStoreDiff(before, after))
+	}
+	if d := frontDoorStoreDiff(before, after); !strings.HasPrefix(d, "working root ") {
+		t.Fatalf("the no-write check missed the wisp comment: diff %q", d)
 	}
 }
