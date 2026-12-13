@@ -670,6 +670,14 @@ func ProjectConfigFileUsed() string {
 	return projectConfigPath
 }
 
+// UserConfigValue returns key's value from a user-level global config file, or
+// empty when none sets it. Unlike PrivateConfigValue it reads no environment
+// variable, so a value a bd parent loaded from .beads/.env and a child
+// inherited unmarked cannot pass as the caller's own.
+func UserConfigValue(key string) string {
+	return userConfigValues[strings.ToLower(key)]
+}
+
 // PrivateConfigValue returns the value of key from a private source — a
 // non-dotenv process environment variable or a user-level global config file —
 // or empty string when no private source defines key.
