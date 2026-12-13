@@ -223,3 +223,126 @@ func TestIsPreviewCommand(t *testing.T) {
 		})
 	}
 }
+
+// GH#7985: `bd -C <dir> init` runs from <dir> itself. The working directory
+// moves, BEADS_DIR stays what the caller set (here: unset), and -C reads as
+// unset while init runs; restoring puts all of it back.
+func TestApplyChangeDirSelectionInitEntersDirectory(t *testing.T) {
+	startDir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(startDir); err == nil {
+		startDir = resolved
+	}
+	t.Chdir(startDir)
+	target := filepath.Join(startDir, "inner")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	t.Setenv("BEADS_DIR", "")
+	_ = os.Unsetenv("BEADS_DIR")
+	t.Cleanup(func() {
+		changeDir = ""
+		changeDirEntered = nil
+	})
+
+	changeDir = "inner"
+	if err := applyChangeDirSelection(initCmd); err != nil {
+		t.Fatalf("applyChangeDirSelection(init): %v", err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if wd != target {
+		t.Fatalf("working directory = %q, want the -C directory %q", wd, target)
+	}
+	if value, ok := os.LookupEnv("BEADS_DIR"); ok {
+		t.Fatalf("BEADS_DIR = %q, want it left unset", value)
+	}
+	if changeDir != "" {
+		t.Fatalf("changeDir = %q while init runs, want it read as unset", changeDir)
+	}
+	if !beadsDirProvidedAtStartup && explicitBeadsSelection() {
+		t.Fatal("explicitBeadsSelection() = true while init runs from the -C directory")
+	}
+
+	restoreChangeDirSelection()
+	if wd, _ := os.Getwd(); wd != startDir {
+		t.Fatalf("after restore, working directory = %q, want %q", wd, startDir)
+	}
+	if changeDir != "inner" {
+		t.Fatalf("after restore, changeDir = %q, want %q", changeDir, "inner")
+	}
+}
+
+// Only init moves the working directory: any other command keeps it and
+// reads the -C workspace through BEADS_DIR.
+func TestApplyChangeDirSelectionOtherCommandsKeepDirectory(t *testing.T) {
+	startDir := t.TempDir()
+	t.Chdir(startDir)
+	projectDir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(projectDir); err == nil {
+		projectDir = resolved
+	}
+	beadsDir := filepath.Join(projectDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(`{"backend":"dolt"}`), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	t.Setenv("BEADS_DIR", "")
+	t.Cleanup(func() {
+		changeDir = ""
+		changeDirEntered = nil
+		changeDirEnvSnapshot = nil
+	})
+
+	changeDir = projectDir
+	if err := applyChangeDirSelection(whereCmd); err != nil {
+		t.Fatalf("applyChangeDirSelection(where): %v", err)
+	}
+	wd, _ := os.Getwd()
+	if resolvedWD, err := filepath.EvalSymlinks(wd); err == nil {
+		wd = resolvedWD
+	}
+	if resolvedStart, err := filepath.EvalSymlinks(startDir); err == nil && wd != resolvedStart {
+		t.Fatalf("working directory = %q, want it unchanged at %q", wd, resolvedStart)
+	}
+	if got := os.Getenv("BEADS_DIR"); filepath.Clean(got) != filepath.Clean(beadsDir) {
+		t.Fatalf("BEADS_DIR = %q, want %q", got, beadsDir)
+	}
+	if changeDirEntered != nil {
+		t.Fatal("a non-init command recorded an entered -C directory")
+	}
+	restoreChangeDirSelection()
+}
+
+// A -C directory init cannot enter is refused, and nothing moves.
+func TestApplyChangeDirSelectionInitRefusesBadDirectory(t *testing.T) {
+	startDir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(startDir); err == nil {
+		startDir = resolved
+	}
+	t.Chdir(startDir)
+	file := filepath.Join(startDir, "a-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	t.Cleanup(func() {
+		changeDir = ""
+		changeDirEntered = nil
+	})
+
+	for _, dir := range []string{filepath.Join(startDir, "missing"), file} {
+		changeDir = dir
+		if err := applyChangeDirSelection(initCmd); err == nil {
+			t.Fatalf("applyChangeDirSelection(init) with -C %q: want an error", dir)
+		}
+		if wd, _ := os.Getwd(); wd != startDir {
+			t.Fatalf("-C %q: working directory moved to %q", dir, wd)
+		}
+		if changeDirEntered != nil || changeDir != dir {
+			t.Fatalf("-C %q: refused selection still recorded an entry (changeDir=%q)", dir, changeDir)
+		}
+	}
+}

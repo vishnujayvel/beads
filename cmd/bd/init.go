@@ -471,9 +471,9 @@ func isGitWorkTreeRoot(dir string) bool {
 // holding a config.yaml — including this project's own legacy user-level
 // ~/.beads/config.yaml. Keying off the live environment therefore made the
 // guard fail open for exactly the long-standing users most likely to have
-// scaffolding in $HOME worth not clobbering. `bd -C <dir> init` exported one
-// too, and that one does not even move the working directory the scaffolding
-// lands in.
+// scaffolding in $HOME worth not clobbering. `bd -C <dir> init` exports none:
+// it runs from <dir> (enterChangeDir), so the guard sees <dir> as the
+// caller's directory.
 //
 // Refusals carry ExitHomeDirRefused so a script can branch on the number, like
 // init's three other refusal classes. The message is printed here rather than
@@ -3662,17 +3662,11 @@ func isInitRoleGitRepo(ctx context.Context) bool {
 // git directory" while a ceiling below that repository is inherited, and
 // writes the repository's local config once the ceiling is scrubbed. cmd.Dir
 // is still not threaded through the pair, because no production path chdirs
-// away from the invocation directory before these run. Two residuals remain:
-// upward discovery from an unintended cwd, and `bd -C <dir>`, which redirects
-// project selection by setting BEADS_DIR without chdir-ing
-// (applyChangeDirSelection), so init can act on another project's workspace
-// while the pair still reads and writes beads.role in the invocation
-// repository; -C requires an existing beads project at the target, so that
-// pairing arises on re-init rather than first init, and the GH#2950 safety net
-// records the same BEADS_DIR skew. Threading init's resolved project root
-// through the pair would close that one, but it is a behavior change rather
-// than a boundary fix. clearWorktreeGitRoutingEnv discloses the same widening
-// for the bd worktree commands.
+// away from the invocation directory before these run: `bd -C <dir> init`
+// changes into <dir> first (enterChangeDir), so the pair reads and writes
+// beads.role in <dir>'s repository. One residual remains: upward discovery
+// from an unintended cwd. clearWorktreeGitRoutingEnv discloses the same
+// widening for the bd worktree commands.
 func getBeadsRole() (string, bool) {
 	cmd := exec.Command("git", "config", "--get", "beads.role")
 	cmd.Env = gitenv.ScrubRoutingAndSuppression(os.Environ())
