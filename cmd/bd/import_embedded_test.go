@@ -169,6 +169,39 @@ func TestEmbeddedImportFromSources(t *testing.T) {
 			t.Errorf("expected '1 memor' in output, got: %s", out)
 		}
 	})
+
+	// GH#6189: a memory stored as "" survives bd export | bd import.
+	t.Run("empty_memory_round_trip", func(t *testing.T) {
+		srcDir, srcBeadsDir, _ := bdInit(t, bd, "--prefix", "memsrc")
+		bdRunSplit(t, bd, srcDir, "remember", "placeholder", "--key", "blank")
+		storeMemoryValueOutOfBand(t, srcBeadsDir, "blank", "")
+		bdRunSplit(t, bd, srcDir, "remember", "kept", "--key", "full")
+		jsonlPath := filepath.Join(t.TempDir(), "memories.jsonl")
+		bdRunSplit(t, bd, srcDir, "export", "--include-memories", "-o", jsonlPath)
+		exported, err := os.ReadFile(jsonlPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(exported), `{"_type":"memory","key":"blank","value":""}`) {
+			t.Fatalf("export lacks the empty memory:\n%s", exported)
+		}
+
+		dstDir, _, _ := bdInit(t, bd, "--prefix", "memdst")
+		if out := bdImport(t, bd, dstDir, jsonlPath); !strings.Contains(out, "2 memories") {
+			t.Errorf("expected '2 memories' in output, got: %s", out)
+		}
+		stdout, _ := bdRunSplit(t, bd, dstDir, "recall", "blank", "--json")
+		var recalled struct {
+			Found bool   `json:"found"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &recalled); err != nil {
+			t.Fatalf("parse recall output %q: %v", stdout, err)
+		}
+		if !recalled.Found || recalled.Value != "" {
+			t.Errorf("recall blank = %+v, want found with an empty value", recalled)
+		}
+	})
 }
 
 func TestEmbeddedImportUpsertAndPrefixSync(t *testing.T) {

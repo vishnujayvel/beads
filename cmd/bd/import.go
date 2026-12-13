@@ -318,11 +318,11 @@ func parseImportRecords(r io.Reader) ([]*types.Issue, []memoryRecord, error) {
 		if rawType, ok := peek["_type"]; ok {
 			var typeStr string
 			if err := json.Unmarshal(rawType, &typeStr); err == nil && typeStr == "memory" {
-				var mem memoryRecord
-				if err := json.Unmarshal([]byte(line), &mem); err != nil {
+				mem, keep, err := decodeMemoryRecord([]byte(line))
+				if err != nil {
 					return nil, nil, fmt.Errorf("failed to parse memory record: %w", err)
 				}
-				if mem.Key != "" && mem.Value != "" {
+				if keep {
 					memories = append(memories, mem)
 				}
 				continue

@@ -557,4 +557,32 @@ func TestProxiedServerImport(t *testing.T) {
 			t.Errorf("title after upsert = %q, want the imported rewrite", got)
 		}
 	})
+
+	// GH#6189: a memory exported with an empty value lands as an empty row.
+	t.Run("empty_memory_value_lands", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "impm")
+		db := openProxiedDB(t, p)
+
+		fixture := importFixtureJSONL(t, nil,
+			`{"_type":"memory","key":"blank-probe","value":""}`,
+			`{"_type":"memory","key":"full-probe","value":"kept"}`,
+		)
+		path := filepath.Join(p.dir, "memories.jsonl")
+		if err := os.WriteFile(path, []byte(fixture), 0o644); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		if report := bdProxiedImport(t, bd, p.dir, path); !strings.Contains(report, "Imported 0 issues and 2 memories") {
+			t.Errorf("import report = %q, want 'Imported 0 issues and 2 memories'", report)
+		}
+		if got := proxiedImportQueryInt(t, db, "SELECT COUNT(*) FROM config WHERE `key` = 'kv.memory.blank-probe'"); got != 1 {
+			t.Fatalf("blank-probe rows = %d, want 1", got)
+		}
+		if got := proxiedImportQueryString(t, db, "SELECT value FROM config WHERE `key` = 'kv.memory.blank-probe'"); got != "" {
+			t.Errorf("blank-probe value = %q, want empty", got)
+		}
+		if got := proxiedImportQueryString(t, db, "SELECT value FROM config WHERE `key` = 'kv.memory.full-probe'"); got != "kept" {
+			t.Errorf("full-probe value = %q, want %q", got, "kept")
+		}
+	})
 }
