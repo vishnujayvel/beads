@@ -253,6 +253,27 @@ func TestEmbeddedDepAAddTypesAndFlags(t *testing.T) {
 			t.Errorf("expected dependency in deps: %s", out)
 		}
 	})
+
+	// bd link names the relation its --type stores, as bd dep add does; it
+	// must not call a non-blocking edge a dependency (GH#5542).
+	t.Run("link_prints_the_type_relation", func(t *testing.T) {
+		for _, tc := range []struct{ depType, phrase string }{
+			{"blocks", "depends on"},
+			{"related", "is related to"},
+			{"tracks", "tracks"},
+			{"supersedes", "is superseded by"},
+			{"bikeshed-color", "bikeshed-color"},
+		} {
+			from := bdCreate(t, bd, dir, "Link from "+tc.depType, "--type", "task")
+			to := bdCreate(t, bd, dir, "Link to "+tc.depType, "--type", "task")
+			out := bdLinkForHierarchyTest(t, bd, dir, from.ID, to.ID, "--type", tc.depType)
+			want := fmt.Sprintf("Linked: %s (Link from %s) %s %s (Link to %s) (%s)",
+				from.ID, tc.depType, tc.phrase, to.ID, tc.depType, tc.depType)
+			if !strings.Contains(out, want) {
+				t.Errorf("--type %s: want %q in output, got:\n%s", tc.depType, want, out)
+			}
+		}
+	})
 }
 
 func TestEmbeddedDepAAddRejectionsAndBulk(t *testing.T) {

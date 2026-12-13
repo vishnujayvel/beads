@@ -25,6 +25,16 @@ func TestDepRelation_OnlyBlocksClaimsBlocking(t *testing.T) {
 	}
 }
 
+// A well-known type missing from depRelations would silently get the
+// custom-type fallback (its own name) instead of a curated phrase and headings.
+func TestDepRelations_CoverEveryWellKnownType(t *testing.T) {
+	for _, dt := range types.WellKnownDependencyTypes() {
+		if _, ok := depRelations[dt]; !ok {
+			t.Errorf("%s has no depRelations entry", dt)
+		}
+	}
+}
+
 func TestDepRelation_Supersedes(t *testing.T) {
 	// `bd supersede old --with new` stores (old, new, supersedes), so the
 	// source end is the replaced issue and the target end is the replacement.

@@ -1741,6 +1741,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd link` names the relation its `--type` stores.** It printed
+  `Linked: A depends on B` for every type, so `bd link A B --type related`
+  (or `tracks`, `duplicates`, a custom type) reported a dependency that does
+  not exist. Both the direct and proxied-server routes now use the phrase
+  `bd dep add` prints (`is related to`, `tracks`, `duplicates`, or a
+  custom type's own name); `blocks` still reads `depends on`, and `--json`
+  output is unchanged. ([#5542](https://github.com/gastownhall/beads/issues/5542))
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -22,8 +23,8 @@ func TestProxiedServerLink(t *testing.T) {
 		if err != nil {
 			t.Fatalf("link failed: %v\nstderr:\n%s", err, stderr)
 		}
-		if !strings.Contains(out, "Linked") {
-			t.Errorf("expected 'Linked' output, got:\n%s", out)
+		if want := fmt.Sprintf("Linked: %s (Link from) depends on %s (Link to) (blocks)", a.ID, b.ID); !strings.Contains(out, want) {
+			t.Errorf("want %q in output, got:\n%s", want, out)
 		}
 
 		db := openProxiedDB(t, p)
@@ -36,8 +37,22 @@ func TestProxiedServerLink(t *testing.T) {
 		a := bdProxiedCreate(t, bd, p.dir, "Rel from")
 		b := bdProxiedCreate(t, bd, p.dir, "Rel to")
 
-		if _, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "link", a.ID, b.ID, "--type", "related"); err != nil {
+		out, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "link", a.ID, b.ID, "--type", "related")
+		if err != nil {
 			t.Fatalf("link --type related failed: %v\nstderr:\n%s", err, stderr)
+		}
+		// The line names the relation the type stores, not "depends on" (GH#5542).
+		if want := fmt.Sprintf("Linked: %s (Rel from) is related to %s (Rel to) (related)", a.ID, b.ID); !strings.Contains(out, want) {
+			t.Errorf("want %q in output, got:\n%s", want, out)
+		}
+
+		c := bdProxiedCreate(t, bd, p.dir, "Custom to")
+		out, stderr, err = bdProxiedRunBuffers(t, bd, p.dir, "link", a.ID, c.ID, "--type", "bikeshed-color")
+		if err != nil {
+			t.Fatalf("link --type bikeshed-color failed: %v\nstderr:\n%s", err, stderr)
+		}
+		if want := fmt.Sprintf("Linked: %s (Rel from) bikeshed-color %s (Custom to) (bikeshed-color)", a.ID, c.ID); !strings.Contains(out, want) {
+			t.Errorf("want %q in output, got:\n%s", want, out)
 		}
 
 		db := openProxiedDB(t, p)

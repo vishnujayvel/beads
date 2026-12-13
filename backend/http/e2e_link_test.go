@@ -60,7 +60,8 @@ func TestE2E_LinkOverHTTP(t *testing.T) {
 		to := f.create("text link target")
 		r := f.mustRun(nil, "link", from, to, "--type", "owned-by")
 		if !strings.Contains(r.stdout, "Linked:") || !strings.Contains(r.stdout, "text link source") ||
-			!strings.Contains(r.stdout, "text link target") || !strings.Contains(r.stdout, "(owned-by)") {
+			!strings.Contains(r.stdout, "text link target") || !strings.Contains(r.stdout, "(owned-by)") ||
+			!strings.Contains(r.stdout, "(text link source) owned-by "+to) {
 			t.Errorf("bd link output = %q, want the Linked line with both titles and the type", r.stdout)
 		}
 	})
