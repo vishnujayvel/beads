@@ -127,6 +127,7 @@ func (c *Client) doRequest(ctx context.Context, method, urlStr string, body inte
 					StatusCode: resp.StatusCode,
 					Message:    extractGitHubMessage(respBody),
 					URL:        urlStr,
+					SSOURL:     ssoAuthorizationURL(resp.Header),
 				}
 			}
 		}

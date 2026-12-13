@@ -1741,6 +1741,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bd github` says which beads a failed repository-name lookup holds up, and
+  how to list them.** When GitHub gives no answer for another name local beads
+  link under, the error now counts those beads, names the first three by ID
+  and gives `bd list --all --include-all-types --external-contains
+  /<owner>/<repo>/issues/`. For a 403 from an organization that enforces SAML
+  single sign-on, it gives GitHub's `X-GitHub-SSO` authorization URL. It says
+  "this command" (the lookup runs for `push` and `pull` too) and no longer
+  prints ".;" when GitHub's message ends in a period. The README dates the
+  stop to v1.4.0 and says a rate limit usually only delays the command.
+  (#8436)
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

@@ -25,6 +25,7 @@ go_test(
     name = "github_test",
     srcs = [
         "client_ratelimit_test.go",
+        "errors_test.go",
         "links_test.go",
         "mapping_test.go",
         "pull_match_scope_test.go",

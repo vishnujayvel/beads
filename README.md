@@ -411,16 +411,23 @@ under the new one stay matched to their issues, and a pull relinks them to the
 current URL. If the old name now belongs to another repository, beads still
 linked under it count as another repository's: relink them
 (`bd update <id> --external-ref <new-url>`), or the next pull imports their
-issues again as new beads. If GitHub gives no answer to one of these requests
-(any failure but a 404: an outage, a dropped connection, a rate limit, a
-refused token), the command stops with an error that names the repository,
-instead of syncing without knowing which beads are the configured
-repository's: a sync that skipped them would move its cursor past their edits,
-and a later sync could overwrite those edits with no conflict. If the failure
-is temporary, run the command again. If the error names another repository
-your beads link to and GitHub refuses the token for it (a 403), give the token
-read access to it. If the name is a former name of the configured repository,
-relinking those beads to their issues' current URLs also ends the lookup. An
+issues again as new beads. From v1.4.0, if GitHub gives no answer to one of
+these requests (any failure but a 404: an outage, a dropped connection, a
+refused token, or a rate limit that outlasts bd's retries; bd waits and
+retries on either kind of rate limit, up to six attempts, so a rate limit
+usually only delays the command), the command stops with an error that names
+the repository, instead of syncing without knowing which beads are the
+configured repository's: a sync that skipped them would move its cursor past
+their edits, and a later sync could overwrite those edits with no conflict. If
+the failure is temporary, run the command again. If the error names another
+repository your beads link to and GitHub refuses the token for it (a 403),
+give the token read access to it. The error also says how many beads link to
+that repository, names the first few, gives a `bd list --all
+--include-all-types --external-contains` command to list them, and, for an
+organization that enforces SAML single sign-on, gives the URL where you
+authorize the token. If the name is a former name of the configured
+repository, relinking those beads to their issues' current URLs also ends the
+lookup. An
 issue transferred to another repository counts as that repository's: pull,
 push and conflict detection leave it and its bead alone, with a warning, as a
 push does for any bead linked outside the configured repository. Telling it
