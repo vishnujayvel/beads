@@ -173,6 +173,7 @@
 34 18 TestProxiedServerMolShow
 34 18 TestProxiedServerWispCreateRejectsEnumViolatingVar
 
+34 19 TestProxiedServerAmbiguousPartialID
 34 19 TestProxiedServerCreate
 34 19 TestProxiedServerMolCurrent
 34 19 TestProxiedServerServeBatchClose
@@ -197,6 +198,7 @@
 34 21 TestProxiedServerUnclaimIfAssigneeParity
 
 34 22 TestProxiedServerGateCreateInheritsRepoMetadata
+34 22 TestProxiedServerPrefixlessIDs
 34 22 TestProxiedServerRecomputeBlocked
 34 22 TestProxiedServerServeEdgeCounts
 34 22 TestProxiedServerTag

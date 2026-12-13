@@ -29,7 +29,7 @@ func proxiedIssueWatchSource(in *showProxiedInput) issueWatchSource {
 				return nil
 			}
 			defer uw.Close(ctx)
-			issue, isWisp, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+			issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 			if err != nil {
 				reportIssueLookupFailure("fetching", id, err)
 				return nil

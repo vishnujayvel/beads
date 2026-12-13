@@ -51,8 +51,9 @@ func openIssueReader() (issueops.Reader, error) {
 //
 // This is the ONE fork left in this command, and it is a fork over how a route
 // REACHES the store rather than over what it does once it has an answer. The
-// proxied arm is not a second policy: it is the same exact-then-wisp lookup
-// internal/workapi already defines for every proxied front door, and its
+// proxied arm is not a second policy: it is the exact-then-wisp lookup
+// internal/workapi defines for every proxied front door, falling back on a miss
+// to the same utils.ResolvePartialID rule the direct arm applies, and its
 // not-found is normalized to the same message shape.
 func resolveLabelTarget(ctx context.Context, id string) (string, error) {
 	if usesProxiedServer() {
