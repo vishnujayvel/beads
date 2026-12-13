@@ -2380,6 +2380,120 @@ func TestInitDatabaseFlag(t *testing.T) {
 		}
 	})
 
+	// GH#4357: a shared-server re-init over an existing .beads/ records the
+	// server wiring in metadata.json and config.yaml, and the next bd
+	// command uses the shared server.
+	t.Run("shared_server_reinit_over_existing_workspace_persists_wiring", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			prefix string
+			// park moves the old embedded store out of .beads/ the way the
+			// reporter did before re-running init.
+			park      []string
+			extraArgs []string
+		}{
+			// Store and metadata.json parked, config.yaml left behind.
+			{name: "parked_store", prefix: "reinit_parked", park: []string{"embeddeddolt", "metadata.json"}},
+			// Nothing parked: the old embedded metadata.json names a
+			// database the shared server does not have yet.
+			{name: "embedded_metadata_kept", prefix: "reinit_kept", extraArgs: []string{"--recreate-missing"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpDir := t.TempDir()
+				beadsDir := filepath.Join(tmpDir, ".beads")
+
+				embedded := exec.Command(bd, "init", "--prefix", tc.prefix, "--skip-hooks", "--skip-agents", "--quiet")
+				embedded.Dir = tmpDir
+				embedded.Env = os.Environ()
+				if out, err := embedded.CombinedOutput(); err != nil {
+					t.Fatalf("embedded bd init failed: %v\n%s", err, out)
+				}
+				if cfg, err := configfile.Load(beadsDir); err != nil || cfg == nil || cfg.DoltMode != configfile.DoltModeEmbedded {
+					t.Fatalf("setup: want an embedded workspace, got cfg=%+v err=%v", cfg, err)
+				}
+				parked := t.TempDir()
+				for _, name := range tc.park {
+					if err := os.Rename(filepath.Join(beadsDir, name), filepath.Join(parked, name)); err != nil {
+						t.Fatalf("park %s: %v", name, err)
+					}
+				}
+
+				port, err := testutil.FindFreePort()
+				if err != nil {
+					t.Fatalf("find free port: %v", err)
+				}
+				stopSharedServerCleanup(t)
+				args := append([]string{"init", "--shared-server", "--reinit-local", "--non-interactive",
+					"--prefix", tc.prefix, "--skip-hooks", "--skip-agents"}, tc.extraArgs...)
+				cmd := exec.Command(bd, args...)
+				cmd.Dir = tmpDir
+				cmd.Env = append(os.Environ(), "BEADS_DOLT_SERVER_PORT="+strconv.Itoa(port))
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("bd init --shared-server --reinit-local failed: %v\n%s", err, out)
+				}
+				for _, want := range []string{"Mode: server", "Shared server mode enabled"} {
+					if !strings.Contains(string(out), want) {
+						t.Fatalf("expected init output to contain %q, got:\n%s", want, out)
+					}
+				}
+
+				cfg, err := configfile.Load(beadsDir)
+				if err != nil {
+					t.Fatalf("load metadata.json: %v", err)
+				}
+				if cfg == nil {
+					t.Fatalf("metadata.json missing after a re-init that reported server mode:\n%s", out)
+				}
+				if cfg.DoltMode != configfile.DoltModeServer {
+					t.Errorf("metadata.json dolt_mode = %q, want %q (init reported server mode)", cfg.DoltMode, configfile.DoltModeServer)
+				}
+				if cfg.GlobalDoltDatabase != doltserver.GlobalDatabaseName {
+					t.Errorf("metadata.json global_dolt_database = %q, want %q", cfg.GlobalDoltDatabase, doltserver.GlobalDatabaseName)
+				}
+
+				configYAML, err := os.ReadFile(filepath.Join(beadsDir, "config.yaml"))
+				if err != nil {
+					t.Fatalf("read config.yaml: %v", err)
+				}
+				var parsedYAML struct {
+					Dolt struct {
+						SharedServer bool `yaml:"shared-server"`
+					} `yaml:"dolt"`
+					Flat bool `yaml:"dolt.shared-server"`
+				}
+				if err := yaml.Unmarshal(configYAML, &parsedYAML); err != nil {
+					t.Fatalf("parse config.yaml: %v\n%s", err, configYAML)
+				}
+				if !parsedYAML.Dolt.SharedServer && !parsedYAML.Flat {
+					t.Errorf("config.yaml does not enable the shared server after the re-init:\n%s", configYAML)
+				}
+
+				create := exec.Command(bd, "create", "after reinit", "-q")
+				create.Dir = tmpDir
+				create.Env = cmd.Env
+				if out, err := create.CombinedOutput(); err != nil {
+					t.Fatalf("bd create after the re-init: %v\n%s", err, out)
+				}
+				admin, err := sql.Open("mysql", fmt.Sprintf("root@tcp(127.0.0.1:%d)/%s", port, tc.prefix))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer admin.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				var n int
+				if err := admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM issues WHERE title = 'after reinit'").Scan(&n); err != nil {
+					t.Fatalf("count issues on the shared server: %v", err)
+				}
+				if n != 1 {
+					t.Errorf("shared server database %s has %d issues titled 'after reinit', want 1 (bd create went elsewhere)", tc.prefix, n)
+				}
+			})
+		}
+	})
+
 	t.Run("validation_invalid_name", func(t *testing.T) {
 		tmpDir := t.TempDir()
 
