@@ -20,7 +20,9 @@ Every release candidate must pass upgrade smoke tests from these starting points
 1. **Data preservation**: issues created before upgrade are visible after upgrade
 2. **Mode preservation**: `embedded` stays `embedded`, `shared-server` stays `shared-server`
 3. **Role preservation**: `beads.role` git config is not cleared or changed
-4. **Config continuity**: `bd doctor quick` passes after upgrade
+4. **Config continuity**: after upgrade, plain `bd doctor` reports no errors in
+   shared-server mode, and `bd doctor --check=conventions` (one of the checks
+   embedded mode supports) opens the migrated database and passes
 5. **No silent errors**: upgrade path produces no unexpected warnings or errors
 
 ## Running the Gate
@@ -32,6 +34,13 @@ make test-upgrade
 # Or directly:
 ./scripts/upgrade-smoke-test.sh
 ```
+
+The shared-server scenario needs a `dolt` >= 2.6.0 on `PATH`. It starts its
+own shared server on a free port (never the default 3308) under a throwaway
+`HOME`, and stops only what it started. Without `dolt`, with an older one, or
+when `BEADS_TEST_SKIP` names `dolt` (the PR-core Bazel lane sets it, so the
+`upgrade_smoke_*` targets do not run it), it skips and the summary lists the
+skip: run `make test-upgrade` with `dolt` installed to cover that row.
 
 The script:
 1. Downloads the previous release binary (cached in `~/.cache/beads-regression/`)

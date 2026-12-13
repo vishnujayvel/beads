@@ -969,7 +969,8 @@ After a successful release:
 3. **Verify the upgraded CLI**:
    ```bash
    bd version
-   bd doctor quick
+   bd doctor                       # server mode
+   bd doctor --check=conventions   # embedded mode (plain bd doctor is not supported there)
    ```
 
 4. **Announce** on relevant channels (Twitter, blog, etc.)
