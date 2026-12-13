@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/beads/internal/formula"
+	"github.com/steveyegge/beads/internal/types"
 )
 
 // Regression coverage for the #5253 guarantees on the routed bond path:
@@ -194,5 +195,91 @@ extends = ["discover-parent"]
 	}
 	if discoverErr.Error() != materializeErr.Error() {
 		t.Errorf("discovery and materialization report different errors:\n discovery:       %v\n materialization: %v", discoverErr, materializeErr)
+	}
+}
+
+// runMolBondUnknownVar bonds the unknown-vars-arm formula onto a fresh
+// molecule through the direct route and returns the error, stderr, and how
+// many issues the store holds afterwards.
+func runMolBondUnknownVar(t *testing.T, dryRun bool, varFlags []string) (error, string, int) {
+	t.Helper()
+	return runMolBondFormulaArm(t, "unknown-vars-arm", unknownVarsArmFormula, dryRun, varFlags)
+}
+
+// runMolBondFormulaArm bonds the named searchable formula onto a fresh
+// molecule through the direct route, as runMolBondUnknownVar does.
+func runMolBondFormulaArm(t *testing.T, name, body string, dryRun bool, varFlags []string) (error, string, int) {
+	t.Helper()
+	writeSearchableFormula(t, name, body)
+	s := newTestStoreWithPrefix(t, filepath.Join(t.TempDir(), "test.db"), "test")
+	ctx := context.Background()
+	withWispTestGlobals(t, s, ctx)
+
+	mol := &types.Issue{Title: "patrol", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}
+	if err := s.CreateIssue(ctx, mol, "test"); err != nil {
+		t.Fatalf("create molecule: %v", err)
+	}
+
+	var runErr error
+	stderr := captureStderr(t, func() {
+		runErr = runMolBond(makeMolBondVarTestCmd(dryRun, varFlags), []string{name, mol.ID})
+	})
+	issues, err := s.SearchIssues(ctx, "", types.IssueFilter{})
+	if err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	return runErr, stderr, len(issues)
+}
+
+func TestMolBondRejectsUnknownVarBeforeSpawning(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		runErr, stderr, n := runMolBondUnknownVar(t, dryRun, []string{"wroker=bob"})
+		if runErr == nil {
+			t.Fatalf("dryRun=%v: mol bond accepted a --var the proto cannot consume", dryRun)
+		}
+		if !strings.Contains(stderr, "unknown variables: wroker (available: fast, worker)") {
+			t.Fatalf("dryRun=%v: stderr = %q, want the unknown-variable message", dryRun, stderr)
+		}
+		if n != 1 {
+			t.Fatalf("dryRun=%v: store holds %d issues after a refused bond, want only the molecule", dryRun, n)
+		}
+	}
+}
+
+// A typo in a required var's name is refused as missing, under --dry-run too.
+func TestMolBondReportsMissingRequiredVarUnderDryRun(t *testing.T) {
+	const requiredArm = `formula = "required-var-arm"
+version = 1
+type = "workflow"
+
+[vars.component]
+description = "component to work on"
+required = true
+
+[[steps]]
+id = "work"
+title = "Work on {{component}}"
+`
+	for _, dryRun := range []bool{false, true} {
+		runErr, stderr, n := runMolBondFormulaArm(t, "required-var-arm", requiredArm, dryRun, []string{"compnent=api"})
+		if runErr == nil {
+			t.Fatalf("dryRun=%v: mol bond accepted a bond missing its required var", dryRun)
+		}
+		if !strings.Contains(stderr, "missing required variables: component (use --var)") {
+			t.Fatalf("dryRun=%v: stderr = %q, want the missing-variable message", dryRun, stderr)
+		}
+		if n != 1 {
+			t.Fatalf("dryRun=%v: store holds %d issues after a refused bond, want only the molecule", dryRun, n)
+		}
+	}
+}
+
+func TestMolBondAcceptsConsumableVars(t *testing.T) {
+	runErr, stderr, n := runMolBondUnknownVar(t, false, []string{"worker=bob", "fast=true"})
+	if runErr != nil {
+		t.Fatalf("mol bond refused consumable vars: %v (stderr %q)", runErr, stderr)
+	}
+	if n < 2 {
+		t.Fatalf("store holds %d issues after the bond, want the spawned arm too", n)
 	}
 }
