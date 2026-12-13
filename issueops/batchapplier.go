@@ -536,7 +536,9 @@ func HasExtendedRetryBudget(ctx context.Context) bool {
 // hierarchy conflict. So this role runs a REAL END GATE instead — after every
 // item has landed, it re-validates every scheduling edge the request added
 // against the parent-child closure the whole request produced, and raises
-// *DependencyHierarchyConflictError or ErrDependencyCycle from there.
+// *DependencyHierarchyConflictError or ErrDependencyCycle from there; a loop
+// that would leave a waits-for gate unable to clear matches ErrDependencyCycle
+// too (*WaitsForStallError on the local stores).
 // SkipPerEdgeCycleCheck never drops it.
 //
 // WHAT IS NOT AN ITEM, and why:

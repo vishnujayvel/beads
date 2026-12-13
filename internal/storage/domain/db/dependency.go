@@ -1031,6 +1031,39 @@ func (r *dependencySQLRepositoryImpl) CycleThroughEdges(ctx context.Context, edg
 	return issueops.CycleThroughEdgesInGraph(graph, edges), nil
 }
 
+// WaitsForStallThroughEdges reads the waits-for edges first and the rest of
+// the graph only when there is one, so a graph with no waits-for edge costs
+// one filtered read.
+func (r *dependencySQLRepositoryImpl) WaitsForStallThroughEdges(ctx context.Context, edges [][2]string) (*publicops.WaitsForStallError, error) {
+	if len(edges) == 0 {
+		return nil, nil
+	}
+	g := issueops.NewWaitsForStallGraph()
+	if err := r.appendStallEdges(ctx, g, issueops.AppendWaitsForEdgesInTx); err != nil {
+		return nil, err
+	}
+	if !g.HasWaitsFor() {
+		return nil, nil
+	}
+	if err := r.appendStallEdges(ctx, g, issueops.AppendWaitsForStallScheduleInTx); err != nil {
+		return nil, err
+	}
+	return g.StallThroughEdges(edges), nil
+}
+
+// appendStallEdges runs one WaitsForStallGraph reader over both planes; a
+// database without the wisp table has no wisp edges to add.
+func (r *dependencySQLRepositoryImpl) appendStallEdges(ctx context.Context, g *issueops.WaitsForStallGraph,
+	read func(context.Context, issueops.DBTX, []string, *issueops.WaitsForStallGraph) error) error {
+	if err := read(ctx, r.runner, []string{"dependencies"}, g); err != nil {
+		return fmt.Errorf("db: DependencySQLRepository.WaitsForStallThroughEdges: %w", err)
+	}
+	if err := read(ctx, r.runner, []string{"wisp_dependencies"}, g); err != nil && !dberrors.IsTableNotExist(err) {
+		return fmt.Errorf("db: DependencySQLRepository.WaitsForStallThroughEdges (wisps): %w", err)
+	}
+	return nil
+}
+
 // WispSourceIDs classifies a batch of ids by plane in one scoped query. It is
 // the proxied twin of the in-tx probe the store-backed dependency editor runs,
 // and shares its implementation so the two answer the same question — down to

@@ -1006,8 +1006,9 @@ func (s *Server) failApplyBatch(w http.ResponseWriter, r *http.Request, request 
 			WithHierarchyConflict(hierarchy.IssueID, hierarchy.BlockerID, hierarchy.BlockerIsAncestor), ""))
 
 	case errors.Is(err, issueops.ErrDependencyCycle):
-		// No hierarchy members: this is the plain scheduling cycle, and their
-		// ABSENCE is what tells a client which of the two refusals it got. It may
+		// No hierarchy members: a scheduling cycle or a waits-for stall
+		// (*issueops.WaitsForStallError, which the wire does not carry), and
+		// their ABSENCE is what tells a client it is not the hierarchy refusal. It may
 		// come from the per-edge probe or from the END GATE, which is the only
 		// place an edge that is legal alone and illegal in the graph this request
 		// built is caught.

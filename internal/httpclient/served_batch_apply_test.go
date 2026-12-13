@@ -98,6 +98,10 @@ func TestServedBatchApplyEndGateRefusesAHierarchyTheRequestBuilt(t *testing.T) {
 	conformance.RunBatchApplyEndGateRefusesAHierarchyTheRequestBuilt(t, t.Context(), newServedBatchApplyFixture(t, "hba08"))
 }
 
+func TestServedBatchApplyEndGateRefusesAWaitsForGateThatCanNeverClear(t *testing.T) {
+	conformance.RunBatchApplyEndGateRefusesAWaitsForGateThatCanNeverClear(t, t.Context(), newServedBatchApplyFixture(t, "hba30"))
+}
+
 func TestServedBatchApplyEndGateCycleSurvivesSkipPerEdgeCycleCheck(t *testing.T) {
 	conformance.RunBatchApplyEndGateCycleSurvivesSkipPerEdgeCycleCheck(t, t.Context(), newServedBatchApplyFixture(t, "hba09"))
 }

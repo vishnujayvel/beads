@@ -587,6 +587,48 @@ func RunBatchApplyEndGateCycleSurvivesSkipPerEdgeCycleCheck(t *testing.T, ctx co
 	assertBatchApplyEdgeCount(t, ctx, fixture, second, third, 1)
 }
 
+// RunBatchApplyEndGateRefusesAWaitsForGateThatCanNeverClear pins #7292 on this
+// role: a parent waiting for a node that blocks on the parent's own child can
+// never become ready once that node has a child, and the end gate refuses the
+// request with nothing written, even with the parent-child edge that closes the
+// loop declared last.
+//
+// POSITIVE HALF: a parent waiting for its own child lands. Its reason is inside
+// its own subtree, so it darkens no child (#6506).
+func RunBatchApplyEndGateRefusesAWaitsForGateThatCanNeverClear(t *testing.T, ctx context.Context, fixture BatchApplyFixture) {
+	t.Helper()
+	parent := fixture.IssuePrefix + "-wfstall-parent"
+	mid := fixture.IssuePrefix + "-wfstall-mid"
+	child := fixture.IssuePrefix + "-wfstall-child"
+	for _, id := range []string{parent, mid, child} {
+		batchApplySeedIssue(t, ctx, fixture, id, types.StatusOpen)
+	}
+
+	_, err := fixture.BatchApplier.ApplyBatch(ctx, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			batchApplyDepAdd(publicops.Ref{ID: parent}, publicops.Ref{ID: mid}, publicops.DepWaitsFor, ""),
+			batchApplyDepAdd(publicops.Ref{ID: mid}, publicops.Ref{ID: child}, publicops.DepBlocks, ""),
+			batchApplyDepAdd(publicops.Ref{ID: child}, publicops.Ref{ID: parent}, publicops.DepParentChild, ""),
+		},
+	})
+	if !errors.Is(err, publicops.ErrDependencyCycle) {
+		t.Fatalf("a parent waiting for a node that blocks on its child: error = %v, want ErrDependencyCycle from the end gate", err)
+	}
+	for _, edge := range [][2]string{{parent, mid}, {mid, child}, {child, parent}} {
+		assertBatchApplyEdgeCount(t, ctx, fixture, edge[0], edge[1], 0)
+	}
+
+	batchApplyMust(t, ctx, fixture, publicops.ApplyBatchRequest{
+		Actor: "apply-writer",
+		Items: []publicops.ApplyItem{
+			batchApplyDepAdd(publicops.Ref{ID: parent}, publicops.Ref{ID: child}, publicops.DepWaitsFor, ""),
+			batchApplyDepAdd(publicops.Ref{ID: child}, publicops.Ref{ID: parent}, publicops.DepParentChild, ""),
+		},
+	})
+	assertBatchApplyEdgeCount(t, ctx, fixture, parent, child, 1)
+}
+
 // RunBatchApplyExpectedVersionThatMatchesLetsTheItemThrough is the positive
 // half of UpdateItem.ExpectedVersion, and it has to come first: every refusal
 // case below is only a test if a matching guard is capable of passing.

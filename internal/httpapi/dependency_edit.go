@@ -277,8 +277,9 @@ func (s *Server) failAddDependencies(w http.ResponseWriter, r *http.Request, req
 			WithHierarchyConflict(hierarchy.IssueID, hierarchy.BlockerID, hierarchy.BlockerIsAncestor))
 
 	case errors.Is(err, issueops.ErrDependencyCycle):
-		// No extension members: this is the plain scheduling cycle, and their
-		// ABSENCE is what tells a client which of the two refusals it got.
+		// No extension members: a scheduling cycle or a waits-for stall
+		// (*issueops.WaitsForStallError, which the wire does not carry), and
+		// their ABSENCE is what tells a client it is not the hierarchy refusal.
 		s.fail(w, r, newResult(CodeDependencyCycle,
 			"the requested edges would create a dependency cycle; nothing was written"))
 

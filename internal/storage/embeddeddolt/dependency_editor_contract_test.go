@@ -207,6 +207,12 @@ func TestEmbeddedDependencyEditorRefusesACycleThroughAParentChildHop(t *testing.
 	conformance.RunDependencyEditorRefusesACycleThroughAParentChildHop(t, ctx, newEmbeddedDependencyEditorFixture(t, ctx, "pchop"))
 }
 
+func TestEmbeddedDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t *testing.T) {
+	skipUnlessEmbeddedDolt(t)
+	ctx := t.Context()
+	conformance.RunDependencyEditorRefusesAWaitsForGateThatCanNeverClear(t, ctx, newEmbeddedDependencyEditorFixture(t, ctx, "wfstall"))
+}
+
 func TestEmbeddedDependencyEditorRefusesASamePlaneEdgeClosingACrossPlaneCycle(t *testing.T) {
 	skipUnlessEmbeddedDolt(t)
 	ctx := t.Context()

@@ -583,10 +583,10 @@ func (r *applyBatchRun) resolveMetadataRefs(index int, refs map[string]publicops
 // edge that makes it a hierarchy conflict — and the per-edge probe that ran at
 // the time saw a graph that had not been built yet.
 //
-// The two halves are different questions and are checked separately. The CYCLE
-// half is a property of the edge SET: no single edge owns a cycle several of
-// them close together, so it is raised as the request's own refusal with no
-// item wrapper. The HIERARCHY half IS per edge — one blocking edge gating one
+// The checks are different questions and are run separately. The CYCLE check,
+// with its waits-for stall half, is a property of the edge SET: no single edge
+// owns a loop several of them close together, so it is raised as the request's
+// own refusal with no item wrapper. The HIERARCHY check IS per edge — one blocking edge gating one
 // issue on one of its own ancestors — so it names the item that carried it.
 func (r *applyBatchRun) runEndGate(ctx context.Context, tx *sql.Tx) error {
 	if len(r.edges) == 0 {

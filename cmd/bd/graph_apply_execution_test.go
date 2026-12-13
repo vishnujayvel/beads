@@ -5,11 +5,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/types"
+	"github.com/steveyegge/beads/issueops"
 )
 
 func withGraphApplyTestStore(t *testing.T) (context.Context, *sql.DB) {
@@ -367,66 +370,85 @@ func TestExecuteGraphApplyRejectsReverseParentChildEdgeCycle(t *testing.T) {
 	}
 }
 
-// TestExecuteGraphApplyAcceptsParentToChildPathThroughWaitsFor pins a
-// deliberate change. The deleted in-transaction preflight
-// (validateGraphApplyPlannedParentBlockingPaths) walked every AffectsReadyWork
-// edge, so it refused a planned path from a parent to its own descendant that
-// ran through a waits-for hop. The role's end gate walks the scheduling edges
-// only (types.IsSchedulingEdge leaves waits-for out on purpose), the same gate
-// `bd dep add` and `bd batch apply` go through, so `bd create --graph` now
-// stores these plans as those commands do. The blocking twins, the same
-// paths with the waits-for hop made a blocks edge, are still refused:
-// TestExecuteGraphApplyRejectsReverseParentToChildBlockingEdge and
-// TestExecuteGraphApplyRejectsExternalParentTransitiveBlockingPath.
-//
-// Accepting the shape is not the same as it being safe. Once the spawner has
-// an open child, every issue in the shape stays blocked and none is ever
-// ready: the parent waits on the spawner's children, and the path from the
-// parent down to its own descendant keeps those children blocked for as long
-// as the parent is. IsSchedulingEdge's "a waits-for edge cannot close a
-// cycle" does not hold here, in either case below. Refusing the shape belongs
-// in the shared role, for every front door at once (#7292); this test is the marker
-// to flip when that lands.
-func TestExecuteGraphApplyAcceptsParentToChildPathThroughWaitsFor(t *testing.T) {
-	// A waits-for edge's target is its spawner (validateGraphApplyPlan).
-	waitsFor := func(from, to string) GraphApplyEdge {
-		return GraphApplyEdge{FromKey: from, ToKey: to, Type: string(types.DepWaitsFor), SpawnerKey: to}
+// TestExecuteGraphApplyRejectsParentToChildPathThroughWaitsFor pins #7292: a
+// planned path from a parent to its own descendant through a waits-for hop
+// that lands outside the parent's subtree is refused, with nothing written.
+// Once the spawner has an open child, the parent waits on it while the path
+// down to the parent's own child keeps it blocked for as long as the parent
+// is, so nothing in the shape is ever ready. The refusal is the shared role's
+// end gate, the one `bd dep add` and `bd batch apply` go through too. The
+// blocking twins are TestExecuteGraphApplyRejectsReverseParentToChildBlockingEdge
+// and TestExecuteGraphApplyRejectsExternalParentTransitiveBlockingPath.
+func TestExecuteGraphApplyRejectsParentToChildPathThroughWaitsFor(t *testing.T) {
+	ctx, db := withGraphApplyTestStore(t)
+
+	plan := &GraphApplyPlan{
+		Nodes: []GraphApplyNode{
+			{Key: "parent", Title: "Parent", Type: "epic"},
+			{Key: "mid", Title: "Middle", Type: "task"},
+			{Key: "child", Title: "Child", Type: "task", ParentKey: "parent"},
+		},
+		Edges: []GraphApplyEdge{
+			// A waits-for edge's target is its spawner (validateGraphApplyPlan).
+			{FromKey: "parent", ToKey: "mid", Type: string(types.DepWaitsFor), SpawnerKey: "mid"},
+			{FromKey: "mid", ToKey: "child", Type: string(types.DepBlocks)},
+		},
 	}
+	if err := validateGraphApplyPlan(plan, nil, nil, GraphApplyOptions{}); err != nil {
+		t.Fatalf("validateGraphApplyPlan: %v", err)
+	}
+	_, err := executeGraphApply(ctx, plan, GraphApplyOptions{})
+	var stall *issueops.WaitsForStallError
+	if !errors.As(err, &stall) || !errors.Is(err, domain.ErrDependencyCycle) {
+		t.Fatalf("error = %v, want *WaitsForStallError matching ErrDependencyCycle", err)
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM issues").Scan(&count); err != nil {
+		t.Fatalf("query issue rows: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("issue rows after rejected plan = %d, want 0", count)
+	}
+}
+
+// TestExecuteGraphApplyAcceptsWaitsForGatesThatCanClear pins the shapes the
+// #7292 refusal must keep storing. A parent waiting for its own child is the
+// close-gate idiom: its reason is inside its own subtree, so it darkens no
+// child (#6506) and the child stays ready. A fanout aggregator waits for a
+// sibling spawner, and nothing leads back to the aggregator.
+func TestExecuteGraphApplyAcceptsWaitsForGatesThatCanClear(t *testing.T) {
 	tests := []struct {
-		name  string
-		nodes []GraphApplyNode
-		edges []GraphApplyEdge
-		// hop is the node the parent's waits-for edge lands on.
-		hop string
+		name          string
+		nodes         []GraphApplyNode
+		waiter, spawn string
 	}{
 		{
-			name: "direct",
+			name: "parent waits for its own child",
 			nodes: []GraphApplyNode{
 				{Key: "parent", Title: "Parent", Type: "epic"},
 				{Key: "child", Title: "Child", Type: "task", ParentKey: "parent"},
 			},
-			edges: []GraphApplyEdge{waitsFor("parent", "child")},
-			hop:   "child",
+			waiter: "parent", spawn: "child",
 		},
 		{
-			name: "then a blocking edge",
+			name: "sibling aggregator",
 			nodes: []GraphApplyNode{
-				{Key: "parent", Title: "Parent", Type: "epic"},
-				{Key: "mid", Title: "Middle", Type: "task"},
-				{Key: "child", Title: "Child", Type: "task", ParentKey: "parent"},
+				{Key: "root", Title: "Root", Type: "epic"},
+				{Key: "spawner", Title: "Spawner", Type: "task", ParentKey: "root"},
+				{Key: "aggregate", Title: "Aggregate", Type: "task", ParentKey: "root"},
 			},
-			edges: []GraphApplyEdge{
-				waitsFor("parent", "mid"),
-				{FromKey: "mid", ToKey: "child", Type: string(types.DepBlocks)},
-			},
-			hop: "mid",
+			waiter: "aggregate", spawn: "spawner",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, _ := withGraphApplyTestStore(t)
 
-			plan := &GraphApplyPlan{Nodes: tt.nodes, Edges: tt.edges}
+			plan := &GraphApplyPlan{
+				Nodes: tt.nodes,
+				Edges: []GraphApplyEdge{{FromKey: tt.waiter, ToKey: tt.spawn, Type: string(types.DepWaitsFor), SpawnerKey: tt.spawn}},
+			}
 			if err := validateGraphApplyPlan(plan, nil, nil, GraphApplyOptions{}); err != nil {
 				t.Fatalf("validateGraphApplyPlan: %v", err)
 			}
@@ -434,13 +456,18 @@ func TestExecuteGraphApplyAcceptsParentToChildPathThroughWaitsFor(t *testing.T) 
 			if err != nil {
 				t.Fatalf("executeGraphApply: %v", err)
 			}
-
-			deps, err := store.GetDependenciesWithMetadata(ctx, result.IDs["parent"])
+			deps, err := store.GetDependenciesWithMetadata(ctx, result.IDs[tt.waiter])
 			if err != nil {
-				t.Fatalf("GetDependenciesWithMetadata(parent): %v", err)
+				t.Fatalf("GetDependenciesWithMetadata(%s): %v", tt.waiter, err)
 			}
-			if len(deps) != 1 || deps[0].ID != result.IDs[tt.hop] || deps[0].DependencyType != types.DepWaitsFor {
-				t.Fatalf("parent dependencies = %+v, want one waits-for edge to %s", deps, result.IDs[tt.hop])
+			var waits int
+			for _, dep := range deps {
+				if dep.DependencyType == types.DepWaitsFor && dep.ID == result.IDs[tt.spawn] {
+					waits++
+				}
+			}
+			if waits != 1 {
+				t.Fatalf("%s dependencies = %+v, want one waits-for edge to %s", tt.waiter, deps, tt.spawn)
 			}
 		})
 	}

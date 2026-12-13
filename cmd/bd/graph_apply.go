@@ -973,16 +973,10 @@ func (e *GraphApplyTooLargeError) Error() string {
 // re-deriving them here would be a second, divergeable copy of a check the
 // role already owns.
 //
-// One consequence is accepted on purpose: the end gate walks the scheduling
-// edges only (types.IsSchedulingEdge leaves waits-for out), so a plan whose
-// path from a node's parent to the node runs through a waits-for hop is now
-// stored, where the old in-transaction preflight, which walked every
-// AffectsReadyWork edge, refused it. `bd dep add` and `bd batch apply` store
-// that shape too, and it can stall ready work: once the spawner has an open
-// child, every issue in the shape stays blocked. Refusing it is a change to
-// the shared role, for every front door at once;
-// TestExecuteGraphApplyAcceptsParentToChildPathThroughWaitsFor pins the
-// current behavior until then.
+// The same end gate refuses a loop through a waits-for hop that would leave the
+// gate unable to clear (#7292), for `bd dep add` and `bd batch apply` too;
+// TestExecuteGraphApplyRejectsParentToChildPathThroughWaitsFor pins it here. A
+// parent waiting for its own child is not such a loop and is stored.
 func buildGraphApplyBatchRequest(plan *GraphApplyPlan, opts GraphApplyOptions, actor, owner string) (issueops.ApplyBatchRequest, error) {
 	if err := opts.Validate(); err != nil {
 		return issueops.ApplyBatchRequest{}, err
