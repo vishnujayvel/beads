@@ -847,12 +847,22 @@ func (s *DoltServer) runShutdownGC(ctx context.Context) (retErr error) {
 	}
 	defer func() { retErr = errors.Join(retErr, conn.Close()) }()
 
+	state, stateErr := s.versionState(ctx, conn)
 	if err := versioncontrolops.DoltGC(ctx, conn); err != nil {
 		retErr = errors.Join(retErr, err)
 	}
+	if stateErr != nil {
+		s.logShutdownGC(fmt.Sprintf(", error=%v", stateErr), "cannot read the version state so shutdown runs dolt_stats_gc")
+	} else if s.statsGCRecordMatches(state) {
+		s.logShutdownGC("", "skipped shutdown dolt_stats_gc as nothing was written since the last one")
+		return retErr
+	}
 	if _, err := conn.ExecContext(ctx, "CALL DOLT_STATS_GC()"); err != nil {
 		retErr = errors.Join(retErr, fmt.Errorf("dolt_stats_gc: %w", err))
+		s.recordStatsGC("")
+		return retErr
 	}
+	s.recordStatsGC(state)
 	return retErr
 }
 

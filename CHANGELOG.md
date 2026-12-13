@@ -1741,6 +1741,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A proxied server's idle exit no longer holds new commands behind its
+  shutdown stats GC when nothing was written (#7241).** The exiting proxy
+  ran `DOLT_STATS_GC`, which waits for a Dolt stats worker cycle, while it
+  held `proxy-child.lock` and `proxy.lock`, so a command that arrived just
+  after the idle exit waited for it and could fail with `timeout waiting for
+  proxy` after 15 s; on a test host the lock was held 12 to 16 s per exit.
+  A successful shutdown stats GC now records the version state of every
+  database (branch, remote branch and tag heads, and each branch's working
+  and staged roots) in `proxy-child.stats-gc-fingerprint` in the proxied
+  root (`.beads/dolt` by default). A shutdown that finds the same state
+  skips `DOLT_STATS_GC` and notes it in `server.log`, and the lock is free
+  within milliseconds. `DOLT_GC` still runs at every shutdown; it returns at
+  once when nothing changed.
+
 - **`POST /v0/beads/issues:sweep` protects live dependents when the body
   omits `protect_live_dependents`.** `bd prune` and `bd purge` ask for that
   protection on every run, and a raw request that left the member out got

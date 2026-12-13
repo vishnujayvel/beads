@@ -277,6 +277,18 @@ Two consequences an embedder should plan for:
   up to about one tick longer than the configured timeout, and longer if the
   watcher is scheduled late.
 
+**The shutdown stats GC runs only after writes.** On exit the proxy stops its
+backend under `proxy.lock` and `proxy-child.lock`, so an opener that arrives
+then waits for it. `DoltServer.Stop` always runs `DOLT_GC`, which returns at
+once when nothing changed. It runs `DOLT_STATS_GC`, which waits for a stats
+worker cycle (seconds), unless the version state of every database on the
+server (branch, remote branch and tag heads, and each branch's working and
+staged roots) matches `proxy-child.stats-gc-fingerprint` in the proxied root,
+written by the last shutdown whose `DOLT_STATS_GC` succeeded. A skip is noted
+in `server.log` as `skipped shutdown dolt_stats_gc`. A generation that wrote
+still holds the locks through `DOLT_STATS_GC`, which can outlast an opener's
+15 s `openDeadline` (#7241).
+
 **After idle exit, a provider rediscovers the proxy — releases after 1.3.4.**
 Through 1.3.4 a unit-of-work provider's pool pins the proxy address it was
 constructed with, so once its connections drain and the proxy exits, every

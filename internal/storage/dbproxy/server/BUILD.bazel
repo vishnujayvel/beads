@@ -6,6 +6,7 @@ go_library(
         "doltserver.go",
         "external_dolt_server.go",
         "server.go",
+        "shutdown_gc.go",
         "testserver.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/storage/dbproxy/server",
