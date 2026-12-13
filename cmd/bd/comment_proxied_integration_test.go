@@ -218,23 +218,12 @@ func TestProxiedServerComment(t *testing.T) {
 
 	// TestProxiedServerComment/comment_write_never_resolves_abbreviated_id is
 	// the "document/test the gap explicitly" half of steveyegge's PR #5393
-	// review item (b): "the proxied-server path is untouched by the
-	// exact-match fix... extend exact matching to that path, or document/test
-	// the gap explicitly."
-	//
-	// Investigation (not just this test) found there is no gap to extend
-	// matching to: resolveCommentTargetProxied (comments_proxied_server.go)
-	// resolves via workapi.GetIssueOrWisp with the RAW id, which bottoms out
-	// in issueSQLRepositoryImpl.Get's plain "WHERE id = ?" (SQL exact
-	// equality — internal/storage/domain/db/issue.go). Unlike the embedded
-	// path (resolveAndGetIssueWithRouting -> utils.ResolvePartialID), nothing
-	// in this call chain ever performed leading-prefix abbreviation matching
-	// — comment's proxied writes were exact-id-only before PR #5393 and
-	// remain so. This test locks that in as a regression guard: an
-	// abbreviation of a REAL issue's id must be refused (not silently
-	// resolved to it, and not silently resolved to an unrelated bystander
-	// issue) when running against a real proxied server, the same way it
-	// already is against the embedded store.
+	// review item (b). The proxied comment writes resolve an id argument under
+	// the direct route's exact rule (resolveProxiedArgIDExact, GH#8692): a
+	// prefixless full id names its issue, and an abbreviation of a real
+	// issue's id is refused with the direct route's own wording. This test
+	// locks the refusal in against a real proxied server: the abbreviation is
+	// not resolved to its target, nor to an unrelated bystander.
 	t.Run("comment_write_never_resolves_abbreviated_id", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "pa")
@@ -250,18 +239,9 @@ func TestProxiedServerComment(t *testing.T) {
 		if err == nil {
 			t.Fatalf("bd comment %s unexpectedly succeeded in proxied mode\nstdout:\n%s\nstderr:\n%s", abbrev, stdout, stderr)
 		}
-		// Asserted as the whole message, not strings.Contains(id): the proxied
-		// route resolves through one exact "WHERE id = ?", so it cannot tell an
-		// abbreviation of a real issue from an id that names nothing, and it
-		// deliberately keeps the same "not found" wording for both — where the
-		// embedded route says "id abbreviations are not accepted on comment
-		// writes" (comment.go). Giving the proxied plane the truthful wording
-		// would mean probing for abbreviation matches on a write path, which is
-		// the resolution behaviour this PR exists to remove. A Contains(id)
-		// assertion passes on either wording, so it would leave that asymmetry
-		// untested; pinning the exact text makes it a deliberate choice that
-		// breaks loudly if either side moves.
-		if got, want := strings.TrimSpace(stderr), "Error: issue "+abbrev+" not found"; got != want {
+		// Asserted as the whole message, not strings.Contains(id), so the
+		// two routes' wording cannot drift apart unnoticed (comment.go).
+		if got, want := strings.TrimSpace(stderr), "Error: id abbreviations are not accepted on comment writes; use the full id from `bd show "+abbrev+"`"; got != want {
 			t.Errorf("abbreviated-ID stderr = %q, want %q", got, want)
 		}
 		if stdout != "" {

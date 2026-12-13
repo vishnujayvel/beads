@@ -34,7 +34,7 @@ func runEditProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 	if err != nil {
 		return err
 	}
-	issue, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	issue, _, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 	if err != nil {
 		uw.Close(ctx)
 		if errors.Is(err, storage.ErrNotFound) {
@@ -122,7 +122,7 @@ func runEditProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 		return HandleErrorRespectJSON("title cannot be empty")
 	}
 
-	updated, err := proxiedUpdateIssueFields(ctx, id, "bd: edit "+id, map[string]any{fieldToEdit: newValue}, false)
+	updated, err := proxiedUpdateIssueFields(ctx, id, "edit", map[string]any{fieldToEdit: newValue}, false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Your edits are preserved in: %s\n", tmpPath) //nolint:gosec // G705: stderr, not a browser context
 		return HandleErrorRespectJSON("updating issue: %v", err)

@@ -13,6 +13,7 @@ import (
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
 	"github.com/steveyegge/beads/internal/uimd"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
@@ -27,7 +28,7 @@ func runCommentsProxiedServer(cmd *cobra.Command, ctx context.Context, args []st
 	}
 	defer uw.Close(ctx)
 
-	issue, isWisp, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), issueID)
+	issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, workapi.NewUOWDetailSource(uw), issueID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return HandleErrorRespectJSON("issue %s not found", issueID)
 	}
@@ -152,14 +153,17 @@ func resolveCommentTargetProxied(ctx context.Context, id string) (*types.Issue, 
 	}
 	defer uw.Close(ctx)
 
-	issue, _, err := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
+	issue, _, err := proxiedGetIssueOrWispExact(ctx, uw, workapi.NewUOWDetailSource(uw), id)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, fmt.Errorf("issue %s not found", id)
+	}
+	if errors.Is(err, utils.ErrAbbreviatedIDNotAllowed) {
+		return nil, errors.New(commentAbbreviationRefusal(id))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("resolving %s: %w", id, err)
 	}
-	if err := validateIssueUpdatable(id, issue); err != nil {
+	if err := validateIssueUpdatable(issue.ID, issue); err != nil {
 		return nil, err
 	}
 	return issue, nil

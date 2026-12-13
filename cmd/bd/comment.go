@@ -161,7 +161,7 @@ To list comments on an issue, use the plural form: bd comments <id>`,
 				// "resolving %s: %v"'s generic wording (and the "no issue
 				// found matching" text underneath a plain not-found) would be
 				// false here. Say what actually happened instead.
-				return HandleErrorRespectJSON("id abbreviations are not accepted on comment writes; use the full id from `bd show %s`", id)
+				return HandleErrorRespectJSON("%s", commentAbbreviationRefusal(id))
 			}
 			return HandleErrorRespectJSON("resolving %s: %v", id, err)
 		}
@@ -204,4 +204,10 @@ func init() {
 	registerTextSourceFlags(commentCmd, "comment text")
 	commentCmd.ValidArgsFunction = issueIDCompletion
 	rootCmd.AddCommand(commentCmd)
+}
+
+// commentAbbreviationRefusal is the one sentence every comment write, on either
+// route, prints for an id that only abbreviates a real issue's id.
+func commentAbbreviationRefusal(id string) string {
+	return fmt.Sprintf("id abbreviations are not accepted on comment writes; use the full id from `bd show %s`", id)
 }

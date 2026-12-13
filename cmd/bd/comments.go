@@ -241,7 +241,7 @@ Examples:
 				// found matching" text underneath a plain not-found) would be
 				// false here. Say what actually happened instead, matching
 				// "bd comment"'s truthful message.
-				return HandleErrorRespectJSON("id abbreviations are not accepted on comment writes; use the full id from `bd show %s`", issueID)
+				return HandleErrorRespectJSON("%s", commentAbbreviationRefusal(issueID))
 			}
 			return HandleErrorRespectJSON("resolving %s: %v", issueID, err)
 		}

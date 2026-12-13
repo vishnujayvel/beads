@@ -7,10 +7,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/utils"
 	"github.com/steveyegge/beads/internal/workapi"
 )
 
@@ -41,6 +43,38 @@ func proxiedGetByID(ctx context.Context, uw uow.UnitOfWork, id string, isWisp bo
 	return iss
 }
 
+// proxiedDeferTarget is one defer/undefer argument found before any write.
+type proxiedDeferTarget struct {
+	issue  *types.Issue
+	isWisp bool
+}
+
+// proxiedDeferTargets looks every argument up before anything is written, so
+// an ambiguous id aborts the whole command, as utils.ResolvePartialIDs does on
+// the direct route. A missing id or a failed lookup is reported in errs and
+// skipped, as this route already did.
+func proxiedDeferTargets(ctx context.Context, uw uow.UnitOfWork, args []string, verb string) ([]proxiedDeferTarget, []string, error) {
+	var targets []proxiedDeferTarget
+	var errs []string
+	src := workapi.NewUOWDetailSource(uw)
+	for _, id := range args {
+		issue, isWisp, err := proxiedGetIssueOrWisp(ctx, uw, src, id)
+		if errors.Is(err, utils.ErrAmbiguousID) {
+			return nil, nil, fmt.Errorf("%s %s: %w", verb, id, err)
+		}
+		if errors.Is(err, storage.ErrNotFound) {
+			errs = append(errs, fmt.Sprintf("Error %s %s: not found", verb, id))
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("Error %s %s: %v", verb, id, err))
+			continue
+		}
+		targets = append(targets, proxiedDeferTarget{issue: issue, isWisp: isWisp})
+	}
+	return targets, errs, nil
+}
+
 func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.Time, reason string) error {
 	if uowProvider == nil {
 		return HandleError("proxied-server UOW provider not initialized")
@@ -48,16 +82,13 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 
 	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (deferProxiedResult, string, error) {
 		var r deferProxiedResult
-		for _, id := range args {
-			issue, isWisp, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
-			if errors.Is(rerr, storage.ErrNotFound) {
-				r.errs = append(r.errs, fmt.Sprintf("Error resolving %s: not found", id))
-				continue
-			}
-			if rerr != nil {
-				r.errs = append(r.errs, fmt.Sprintf("Error resolving %s: %v", id, rerr))
-				continue
-			}
+		targets, errs, terr := proxiedDeferTargets(ctx, uw, args, "resolving")
+		if terr != nil {
+			return r, "", terr
+		}
+		r.errs = errs
+		for _, t := range targets {
+			issue, isWisp := t.issue, t.isWisp
 			fullID := issue.ID
 
 			updates := map[string]interface{}{
@@ -88,11 +119,11 @@ func runDeferProxiedServer(ctx context.Context, args []string, deferUntil *time.
 		return r, "bd: defer", nil
 	})
 	if err != nil {
-		return HandleErrorRespectJSON("%v", err)
+		return HandleErrorRespectJSON("%s", remedy.PrintedMessage(err))
 	}
 
 	for _, e := range res.errs {
-		fmt.Fprintln(os.Stderr, e)
+		fmt.Fprintln(os.Stderr, remedy.PrintedText(e))
 	}
 
 	if jsonOutput {
@@ -120,16 +151,13 @@ func runUndeferProxiedServer(ctx context.Context, args []string) error {
 
 	res, err := uow.RunTxResult(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (deferProxiedResult, string, error) {
 		var r deferProxiedResult
-		for _, id := range args {
-			issue, isWisp, rerr := workapi.GetIssueOrWisp(ctx, workapi.NewUOWDetailSource(uw), id)
-			if errors.Is(rerr, storage.ErrNotFound) {
-				r.errs = append(r.errs, fmt.Sprintf("Error getting %s: not found", id))
-				continue
-			}
-			if rerr != nil {
-				r.errs = append(r.errs, fmt.Sprintf("Error getting %s: %v", id, rerr))
-				continue
-			}
+		targets, errs, terr := proxiedDeferTargets(ctx, uw, args, "getting")
+		if terr != nil {
+			return r, "", terr
+		}
+		r.errs = errs
+		for _, t := range targets {
+			issue, isWisp := t.issue, t.isWisp
 			fullID := issue.ID
 
 			// Gate on defer_until, not status alone (ga-bq3w5) — mirrors the
@@ -162,11 +190,11 @@ func runUndeferProxiedServer(ctx context.Context, args []string) error {
 		return r, "bd: undefer", nil
 	})
 	if err != nil {
-		return HandleErrorRespectJSON("%v", err)
+		return HandleErrorRespectJSON("%s", remedy.PrintedMessage(err))
 	}
 
 	for _, e := range res.errs {
-		fmt.Fprintln(os.Stderr, e)
+		fmt.Fprintln(os.Stderr, remedy.PrintedText(e))
 	}
 
 	if jsonOutput {
