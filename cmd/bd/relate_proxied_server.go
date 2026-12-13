@@ -11,14 +11,15 @@ import (
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/workapi"
 )
 
 // proxiedRequireIssue mirrors the direct route's pre-flight for the verbs that
 // refuse a ghost endpoint with the classic "issue not found" wording: it reads
 // the durable issue row through the unit of work and normalizes both not-found
 // shapes (a sentinel error or a nil row) into one nil-issue answer the caller
-// turns into the classic message. Exact canonical ids only — proxied mode does
-// no partial-id resolution, matching every other proxied verb.
+// turns into the classic message. It takes a canonical id
+// (proxiedRelateEndpoints).
 func proxiedRequireIssue(ctx context.Context, uw uow.UnitOfWork, id string) (*types.Issue, error) {
 	issue, err := uw.IssueUseCase().GetIssue(ctx, id)
 	if err != nil {
@@ -28,6 +29,27 @@ func proxiedRequireIssue(ctx context.Context, uw uow.UnitOfWork, id string) (*ty
 		return nil, fmt.Errorf("failed to get issue %s: %w", id, err)
 	}
 	return issue, nil
+}
+
+// proxiedRelateEndpoints resolves both arguments as the direct route does
+// (utils.ResolvePartialID, GH#8692), in a read unit of work before the write:
+// a prefixless id or a unique abbreviation names its issue, an ambiguous id or
+// a failed search is refused, and a miss is left for proxiedRequireIssue's
+// "issue not found" (the direct route words it "failed to resolve").
+func proxiedRelateEndpoints(ctx context.Context, id1, id2 string) (string, string, error) {
+	out, err := proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) ([2]string, error) {
+		src := workapi.NewUOWDetailSource(uw)
+		out := [2]string{id1, id2}
+		for i, id := range out {
+			resolved, err := proxiedCanonicalArg(ctx, uw, src, id, resolveProxiedArgID)
+			if err != nil {
+				return out, fmt.Errorf("failed to resolve %s: %w", id, err)
+			}
+			out[i] = resolved
+		}
+		return out, nil
+	})
+	return out[0], out[1], err
 }
 
 // runRelateProxiedServer is the proxied-server twin of runRelate: both
@@ -47,7 +69,15 @@ func runRelateProxiedServer(ctx context.Context, args []string) error {
 		return HandleErrorRespectJSON("proxied-server UOW provider not initialized")
 	}
 
-	err := uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
+	id1, id2, err := proxiedRelateEndpoints(ctx, id1, id2)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	if id1 == id2 {
+		return HandleErrorRespectJSON("cannot relate an issue to itself")
+	}
+
+	err = uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
 		// The direct route refuses a missing endpoint before writing anything;
 		// keep its exact wording rather than the bulk path's anonymous
 		// ghost-source refusal (bd-yby99.9).
@@ -101,7 +131,12 @@ func runUnrelateProxiedServer(ctx context.Context, args []string) error {
 		return HandleErrorRespectJSON("proxied-server UOW provider not initialized")
 	}
 
-	err := uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
+	id1, id2, err := proxiedRelateEndpoints(ctx, id1, id2)
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+
+	err = uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
 		for _, id := range []string{id1, id2} {
 			issue, err := proxiedRequireIssue(ctx, uw, id)
 			if err != nil {

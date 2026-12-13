@@ -14,9 +14,9 @@ import (
 )
 
 // TestProxiedServerPrefixlessIDMutations guards GH#8692 for update, tag,
-// unclaim, heartbeat, dep and delete on a proxied server: each takes the
-// prefixless form of an id, as its direct route does, and acts on the
-// canonical id.
+// unclaim, heartbeat, dep (relate and unrelate too), delete and link on a
+// proxied server: each takes the prefixless form of an id, as its direct
+// route does, and acts on the canonical id.
 func TestProxiedServerPrefixlessIDMutations(t *testing.T) {
 	requireSharedProxiedServer(t)
 	t.Parallel()
@@ -133,6 +133,44 @@ func TestProxiedServerPrefixlessIDMutations(t *testing.T) {
 		}
 		if edges := edgesOf(t, from.ID); strings.Contains(edges, to.ID) {
 			t.Errorf("edge %s -> %s survived dep remove:\n%s", from.ID, to.ID, edges)
+		}
+	})
+
+	t.Run("link", func(t *testing.T) {
+		from, fromHash := create("Link source")
+		to, toHash := create("Link target")
+		if out := run(t, "link", fromHash, toHash); !strings.Contains(out, from.ID) || !strings.Contains(out, to.ID) {
+			t.Errorf("bd link %s %s should name %s and %s:\n%s", fromHash, toHash, from.ID, to.ID, out)
+		}
+		edges := edgesOf(t, from.ID)
+		if !strings.Contains(edges, `"`+to.ID+`"`) || strings.Contains(edges, `"`+toHash+`"`) {
+			t.Fatalf("the stored edge should name %s, not %s:\n%s", to.ID, toHash, edges)
+		}
+	})
+
+	t.Run("link_refuses_a_prefixless_target_that_names_nothing", func(t *testing.T) {
+		from, fromHash := create("Link source, missing target")
+		_, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, "link", fromHash, "zzzz998")
+		if err == nil || !strings.Contains(stderr, "no issue found matching") {
+			t.Errorf("bd link %s zzzz998: err = %v, want a refusal\nstderr:\n%s", fromHash, err, stderr)
+		}
+		if edges := edgesOf(t, from.ID); strings.Contains(edges, "zzzz998") {
+			t.Errorf("a missing prefixless link target was stored:\n%s", edges)
+		}
+	})
+
+	t.Run("relate_and_unrelate", func(t *testing.T) {
+		a, aHash := create("Relate a")
+		b, bHash := create("Relate b")
+		if out := run(t, "dep", "relate", aHash, bHash); !strings.Contains(out, a.ID) || !strings.Contains(out, b.ID) {
+			t.Errorf("bd dep relate %s %s should name %s and %s:\n%s", aHash, bHash, a.ID, b.ID, out)
+		}
+		if edges := edgesOf(t, a.ID); !strings.Contains(edges, `"`+b.ID+`"`) || strings.Contains(edges, `"`+bHash+`"`) {
+			t.Fatalf("the relates-to edge should name %s, not %s:\n%s", b.ID, bHash, edges)
+		}
+		run(t, "dep", "unrelate", aHash, bHash)
+		if edges := edgesOf(t, a.ID); strings.Contains(edges, b.ID) {
+			t.Errorf("relates-to %s -> %s survived unrelate:\n%s", a.ID, b.ID, edges)
 		}
 	})
 
@@ -325,6 +363,10 @@ func TestProxiedServerAmbiguousPartialIDMutations(t *testing.T) {
 		"delete":             {args: []string{"delete", "qq", "--force"}, want: "bd delete needs the full issue id"},
 		"delete_if_revision": {args: []string{"delete", "qq", "--force", "--if-revision", rev}, want: "precondition failed"},
 		"delete_batch":       {args: []string{"delete", other.ID, "qq", "--force"}, want: "bd delete needs the full issue id"},
+		"link_source":        {args: []string{"link", "qq", other.ID}, want: "ambiguous"},
+		"link_target":        {args: []string{"link", other.ID, "qq"}, want: "ambiguous"},
+		"relate":             {args: []string{"dep", "relate", "qq", other.ID}, want: "ambiguous"},
+		"unrelate":           {args: []string{"dep", "unrelate", other.ID, "qq"}, want: "ambiguous"},
 	} {
 		t.Run(name+"_refuses", func(t *testing.T) {
 			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, tc.args...)

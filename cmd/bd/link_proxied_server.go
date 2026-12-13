@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 
+	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/domain"
 	"github.com/steveyegge/beads/internal/storage/uow"
 	"github.com/steveyegge/beads/internal/types"
 	"github.com/steveyegge/beads/internal/ui"
+	"github.com/steveyegge/beads/internal/workapi"
 	"github.com/steveyegge/beads/issueops"
 )
 
@@ -29,6 +32,28 @@ func runLinkProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 
 	if uowProvider == nil {
 		return HandleErrorRespectJSON("proxied-server UOW provider not initialized")
+	}
+
+	ends, err := proxiedRead(ctx, func(ctx context.Context, uw uow.UnitOfWork) ([2]string, error) {
+		src := workapi.NewUOWDetailSource(uw)
+		out := [2]string{id1, id2}
+		for i, id := range out {
+			resolved, rerr := proxiedLinkEnd(ctx, uw, src, id)
+			if rerr != nil {
+				return out, rerr
+			}
+			out[i] = resolved
+		}
+		return out, nil
+	})
+	if err != nil {
+		return HandleErrorRespectJSON("%v", err)
+	}
+	if ends != [2]string{id1, id2} {
+		id1, id2 = ends[0], ends[1]
+		if err := issueops.CheckDottedChildDependency(id1, id2, dt); err != nil {
+			return HandleErrorRespectJSON("%v", err)
+		}
 	}
 
 	if err := uow.RunTx(ctx, uowProvider, func(ctx context.Context, uw uow.UnitOfWork) (string, error) {
@@ -67,4 +92,34 @@ func runLinkProxiedServer(cmd *cobra.Command, ctx context.Context, args []string
 		formatFeedbackIDParen(id2, res.toTitle),
 		depType)
 	return nil
+}
+
+// proxiedLinkEnd resolves one bd link argument as the direct route does
+// (GH#8692): a prefixless id or a unique abbreviation names its issue, an
+// ambiguous id or a failed search is refused, and so is a prefixless id that
+// names nothing. An "external:" ref is never looked up, and a prefixed id that
+// names nothing stays as typed, as before, since it may be another store's
+// issue.
+func proxiedLinkEnd(ctx context.Context, uw uow.UnitOfWork, src workapi.DetailSource, id string) (string, error) {
+	if IsExternalRef(id) {
+		return id, nil
+	}
+	prefixless := types.ExtractPrefix(id) == ""
+	_, _, err := workapi.GetIssueOrWisp(ctx, src, id)
+	switch {
+	case err == nil:
+		return id, nil
+	case !errors.Is(err, storage.ErrNotFound) && prefixless:
+		return "", fmt.Errorf("resolving %s: %w", id, err)
+	case !errors.Is(err, storage.ErrNotFound):
+		return id, nil
+	}
+	resolved, err := resolveProxiedArgID(ctx, uw, id)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("resolving %s: %w", id, err)
+	case resolved == id && prefixless:
+		return "", fmt.Errorf("resolving %s: no issue found matching %q", id, id)
+	}
+	return resolved, nil
 }
