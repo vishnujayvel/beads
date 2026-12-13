@@ -424,6 +424,15 @@ func requireServeRecoversAfterIdleGap(t *testing.T, sp *serveProcess, p proxiedP
 
 	waitForProxyIdleExit(t, p, 60*time.Second)
 	requireHealthzStays200(t, sp)
+	requireReadRecovers(t, sp, "an idle gap")
+}
+
+// requireReadRecovers polls a database-backed read after the proxy serve reads
+// through has gone away; what says how, for failure messages. Each read
+// answers 200, or an interim 503 db_unavailable with Retry-After while
+// /healthz stays 200, and a 200 must arrive within 60s of the first read.
+func requireReadRecovers(t *testing.T, sp *serveProcess, what string) {
+	t.Helper()
 
 	deadline := time.Now().Add(60 * time.Second)
 	for {
@@ -432,25 +441,25 @@ func requireServeRecoversAfterIdleGap(t *testing.T, sp *serveProcess, p proxiedP
 			// A read sent just inside the window can answer up to the
 			// client's 30s timeout later; the recovery must land inside it.
 			if late := time.Since(deadline); late > 0 {
-				t.Fatalf("serve answered 200 only %s after the 60s window from the first post-idle read\nstderr:\n%s",
-					late.Round(time.Millisecond), sp.stderr.String())
+				t.Fatalf("serve answered 200 only %s after the 60s window from the first read after %s\nstderr:\n%s",
+					late.Round(time.Millisecond), what, sp.stderr.String())
 			}
 			return
 		}
 		if status != http.StatusServiceUnavailable {
-			t.Fatalf("read after an idle gap: status = %d (%v), want 200 or an interim db_unavailable\nstderr:\n%s",
-				status, body, sp.stderr.String())
+			t.Fatalf("read after %s: status = %d (%v), want 200 or an interim db_unavailable\nstderr:\n%s",
+				what, status, body, sp.stderr.String())
 		}
 		if code, _ := body["code"].(string); code != "db_unavailable" {
-			t.Fatalf("interim failure after an idle gap: code = %q, want db_unavailable: %v", code, body)
+			t.Fatalf("interim failure after %s: code = %q, want db_unavailable: %v", what, code, body)
 		}
 		if hdr.Get("Retry-After") == "" {
 			t.Fatalf("interim db_unavailable must tell the client to retry: no Retry-After header on status %d", status)
 		}
 		requireHealthzStays200(t, sp)
 		if time.Now().After(deadline) {
-			t.Fatalf("serve did not recover within 60s of the first post-idle read; still answering %d for /v0/beads/ready\nstderr:\n%s",
-				status, sp.stderr.String())
+			t.Fatalf("serve did not recover within 60s of the first read after %s; still answering %d for /v0/beads/ready\nstderr:\n%s",
+				what, status, sp.stderr.String())
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

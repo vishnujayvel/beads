@@ -176,6 +176,7 @@
 34 19 TestProxiedServerCreate
 34 19 TestProxiedServerMolCurrent
 34 19 TestProxiedServerServeBatchClose
+34 19 TestProxiedServerServeRecoversAfterProxyKilled
 34 19 TestProxiedServerShow3
 34 19 TestServerModeTypesAgreeWithCreate
 
@@ -202,6 +203,7 @@
 34 22 TestProxiedServerTag
 34 22 TestProxiedServerUpdateB
 34 22 TestProxiedServerUpdateConcurrentMetadata
+34 22 TestServerModeServeRecoversAfterProxyKilled
 
 34 23 TestProxiedServerDep2B
 34 23 TestProxiedServerIfRevisionGuardUpdate

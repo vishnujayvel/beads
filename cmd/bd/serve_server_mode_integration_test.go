@@ -56,6 +56,7 @@ func newServerModeProject(t *testing.T, bd, prefix string, extraInitArgs ...stri
 			t.Logf("proxy.Shutdown(%s): %v", proxyRoot, err)
 		}
 	})
+	shutdownProxyOnInterrupt(t, proxyRoot)
 
 	cmd := exec.Command(bd, "init", "--quiet", "--server",
 		"--server-host", "127.0.0.1",

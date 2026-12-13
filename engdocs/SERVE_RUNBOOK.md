@@ -239,6 +239,18 @@ proxy down — `bd dolt stop`, a migration — stop `bd serve` first: a running
 server starts it again the next time it opens a database connection, for a
 request or for background work.
 
+**The same lookup brings serve back when its proxy is killed or crashes**, in
+a proxied-server workspace and in a `bd init --server` workspace, where serve
+fronts the external Dolt server through a proxy of its own that never idles
+out (releases after 1.3.4; through 1.3.4, serve answered 503 `db_unavailable`
+until it was restarted, gastownhall/beads#8145). Connections the pool still
+holds to the killed proxy are discarded when next used, and the next new
+connection starts a replacement. A request in flight at the kill can fail;
+the requests after it wait for the replacement's cold start, or get 503
+`db_unavailable` if it overruns 15s, and then answer normally. A supervisor
+does not need to restart serve for this; restart it only if `ready` keeps
+answering 503 well past a proxy cold start.
+
 Suggested probe settings: the readiness probe inherits the server's 60s
 whole-request deadline as its worst case, so give it a timeout well under that
 (2–5s) and let the probe's own failure threshold do the smoothing. In a
