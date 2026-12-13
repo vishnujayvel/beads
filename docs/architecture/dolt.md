@@ -79,8 +79,8 @@ run against anything older:
   before it runs anything through the binary.
 - The remote-repo cache (`bd create --repo <url>`, `bd repo sync` for a
   remote-URL repo) refuses the `dolt` on your `PATH` when it is older than
-  2.6.0, before it clones, pulls or pushes. No server holds the cache, so
-  that binary's own engine would run the transfer.
+  2.6.0, before it clones, refreshes (fetch and merge) or pushes. No server
+  holds the cache, so that binary's own engine would run the transfer.
 - `bd doctor --server` reports a server older than 2.6.0 as an error.
 - `bd doctor`, `bd doctor --fix` included, is exempt, so you can still
   diagnose and repair a workspace on an older server: its own checks and

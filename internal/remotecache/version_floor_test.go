@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func stubDoltOnPath(t *testing.T, version string) (calls string) {
 // TestCacheRefusesDoltBelowRequiredMin pins the binary floor on the
 // remote-repo cache (`bd create --repo <url>`, `bd repo sync`): a dolt on
 // PATH whose `dolt version` reports a release below doltversion.RequiredMin
-// is refused before Ensure clones or pulls and before Push pushes, so the
+// is refused before Ensure clones or refreshes and before Push pushes, so the
 // old binary's engine never runs a transfer there. A dolt at the minimum
 // runs the transfer.
 func TestCacheRefusesDoltBelowRequiredMin(t *testing.T) {
@@ -57,7 +58,7 @@ func TestCacheRefusesDoltBelowRequiredMin(t *testing.T) {
 			t.Fatalf("the dolt stub ran %q after a refusal, want only `dolt version`", got)
 		}
 	}
-	// warmEntry makes the cache entry look cloned, so Ensure pulls and
+	// warmEntry makes the cache entry look cloned, so Ensure refreshes and
 	// Push pushes.
 	warmEntry := func(t *testing.T, c *Cache) {
 		t.Helper()
@@ -74,12 +75,12 @@ func TestCacheRefusesDoltBelowRequiredMin(t *testing.T) {
 		assertNotRun(t, calls)
 	})
 
-	t.Run("pull", func(t *testing.T) {
+	t.Run("refresh", func(t *testing.T) {
 		calls := stubDoltOnPath(t, "2.5.1")
 		c := &Cache{Dir: t.TempDir()}
 		warmEntry(t, c)
 		_, err := c.Ensure(ctx, remoteURL)
-		assertRefused(t, err, "dolt pull")
+		assertRefused(t, err, "refreshing the cache of")
 		assertNotRun(t, calls)
 	})
 
@@ -99,7 +100,7 @@ func TestCacheRefusesDoltBelowRequiredMin(t *testing.T) {
 		}
 		warmEntry(t, c)
 		if _, err := c.Ensure(ctx, remoteURL); err != nil {
-			t.Fatalf("Ensure (pull) = %v, want nil for dolt %s", err, doltversion.RequiredMin)
+			t.Fatalf("Ensure (refresh) = %v, want nil for dolt %s", err, doltversion.RequiredMin)
 		}
 		if err := c.Push(ctx, remoteURL); err != nil {
 			t.Fatalf("Push = %v, want nil for dolt %s", err, doltversion.RequiredMin)
@@ -108,10 +109,13 @@ func TestCacheRefusesDoltBelowRequiredMin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"clone " + remoteURL, "pull origin main", "push origin main"} {
+		for _, want := range []string{"clone " + remoteURL, "fetch origin main", "merge origin/main", "push origin main"} {
 			if !strings.Contains(string(got), want) {
 				t.Errorf("stub calls = %q, want %q to have run", got, want)
 			}
+		}
+		if regexp.MustCompile(`(?m)^pull `).Match(got) {
+			t.Errorf("stub calls = %q, want no `dolt pull`: its merge message quotes the remote URL (#8434)", got)
 		}
 	})
 }
